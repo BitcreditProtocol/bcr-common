@@ -3,7 +3,7 @@
 use thiserror::Error;
 use uuid::Uuid;
 // ----- local imports
-use crate::{client::admin::jsonrpc, ecash, wire::bill as wire_bill, wire::quotes as wire_quotes};
+use crate::{client::admin::jsonrpc, wire::bill as wire_bill, wire::quotes as wire_quotes};
 
 // ----- end imports
 
@@ -18,6 +18,9 @@ pub mod admin_ep {
 pub mod web_ep {
     pub const ENQUIRE_V1: &str = "/v1/ebill";
     pub const ENQUIRE_V1_EXT: &str = "/v1/quote/ebill";
+    /// takes an `EnquireRequest` over the current `SharedBill`; v1 takes `EnquireRequestV1`
+    pub const ENQUIRE_V2: &str = "/v2/ebill";
+    pub const ENQUIRE_V2_EXT: &str = "/v2/quote/ebill";
     pub const LOOKUP_V1: &str = "/v1/ebill/{qid}";
     pub const LOOKUP_V1_EXT: &str = "/v1/quote/ebill/{qid}";
     pub const RESOLVE_V1: &str = "/v1/ebill/{qid}";
@@ -129,7 +132,6 @@ impl Client {
         &self,
         qid: Uuid,
         discounted: u64,
-        unit: ecash::CurrencyUnit,
         ttl: Option<time::OffsetDateTime>,
     ) -> Result<wire_quotes::UpdateQuoteResponse> {
         assert!(admin_ep::UPDATE.contains("{qid}"));
@@ -137,11 +139,7 @@ impl Client {
             .base
             .join(&admin_ep::UPDATE.replace("{qid}", &qid.to_string()))
             .expect("offer quote relative path");
-        let body = wire_quotes::UpdateQuoteRequest::Offer {
-            discounted,
-            unit,
-            ttl,
-        };
+        let body = wire_quotes::UpdateQuoteRequest::Offer { discounted, ttl };
         let response = self.cl.patch(url, &body).await?;
         Ok(response)
     }
