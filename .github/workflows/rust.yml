@@ -52,10 +52,10 @@ jobs:
         run: cargo install cargo-deny clippy-sarif sarif-fmt
 
       - name: Check
-        run: cargo check --verbose --all-features
+        run: cargo check --locked --verbose --all-features
 
       - name: Check for WASM
-        run: cargo check --verbose --target wasm32-unknown-unknown
+        run: cargo check --locked --verbose --target wasm32-unknown-unknown
 
       - name: Check formatting
         run: cargo fmt -- --check
@@ -65,10 +65,10 @@ jobs:
       - name: Clippy
         shell: bash
         run:
-          cargo clippy --verbose --all-features --message-format=json | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt
+          cargo clippy --locked --verbose --all-features --message-format=json | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt
 
       - name: Cargo deny
-        run: cargo deny check
+        run: cargo deny --locked check
 
 
       - name: Upload analysis results to GitHub

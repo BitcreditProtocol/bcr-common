@@ -85,10 +85,6 @@ mod tests {
     // (`2023-11-14 22:13:20 UTC`), so that migration changed what every signature commits
     // to. Nothing in the suite went red, because the serializer and the deserializer moved
     // together. That is the failure these two constants exist to make visible.
-    //
-    // If one of them fails after a dependency bump rather than a local edit, that is not a
-    // false alarm either: `Cargo.lock` is not committed, so a wire change can arrive
-    // through a dependency.
 
     /// `RequestToMeltDesc { qid: Uuid::from_u128(42), amount: 2000 }`
     /// = String("00000000-0000-0000-0000-00000000002a") ++ u64le(2000)
