@@ -482,6 +482,10 @@ mod tests {
             Amount::new_sat(0).checked_sub(&one),
             Err(Error::AmountUnderflow)
         );
+        assert_eq!(
+            Amount::new_sat(2).checked_sub(&Amount::new_usd_cents(1)),
+            Err(Error::CurrencyMismatch)
+        );
     }
 
     #[test]
@@ -545,10 +549,10 @@ mod tests {
             Ok(Amount::new_sat(0))
         );
 
-        let reverse = ExchangeRate::from_str(Currency::sat(), Currency::usd(), "0.005").unwrap();
+        let reverse = ExchangeRate::from_str(Currency::sat(), Currency::usd(), "0.015").unwrap();
         assert_eq!(
             reverse.convert_rounded_up(&Amount::new_sat(1)),
-            Ok(Amount::new_usd_cents(1))
+            Ok(Amount::new_usd_cents(2))
         );
     }
 
@@ -573,6 +577,17 @@ mod tests {
         assert_eq!(
             rate.convert_rounded_up(&Amount::new(1, other)),
             Ok(Amount::new_sat(1))
+        );
+    }
+
+    #[test]
+    fn conversion_rejects_mismatched_base_precision() {
+        let eur_2 = Currency::new("EUR", 2).unwrap();
+        let eur_3 = Currency::new("EUR", 3).unwrap();
+        let rate = ExchangeRate::from_str(eur_2, Currency::sat(), "100").unwrap();
+        assert_eq!(
+            rate.convert_rounded_up(&Amount::new(1_000, eur_3)),
+            Err(Error::CurrencyMismatch)
         );
     }
 
