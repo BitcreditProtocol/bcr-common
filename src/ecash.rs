@@ -658,6 +658,25 @@ impl CurrencyUnit {
             Err(Error::Currency(msg))
         }
     }
+
+    /// Decimal digits between this currency's natural unit and the integer a
+    /// [`crate::core::amount::Amount`] stores, so that `natural = amount / 10^decimals`: a
+    /// `usd` amount counts hundredths of a dollar, a `sat` amount whole satoshis, a `btc`
+    /// amount hundred-millionths of a bitcoin.
+    ///
+    /// `None` for a unit with no known scale -- a conversion refuses it rather than guess
+    /// one, since a missing entry would otherwise read as a valuation off by a power of
+    /// ten. Patterns are lowercase because [`Self::new`] has already normalized them.
+    pub const fn decimals(&self) -> Option<u32> {
+        match self.0 {
+            ['b', 't', 'c', '\0'] => Some(8),
+            ['s', 'a', 't', '\0'] => Some(0),
+            ['m', 's', 'a', 't'] => Some(0),
+            ['u', 's', 'd', '\0'] => Some(2),
+            ['e', 'u', 'r', '\0'] => Some(2),
+            _ => None,
+        }
+    }
 }
 /// Mirrors `cashu::CurrencyUnit`, whose `Default` is also sat. Lets wire structs that gain a
 /// `unit` field use `#[serde(default)]`, so payloads written before the field existed still parse.
@@ -729,6 +748,20 @@ impl<'de> serde::Deserialize<'de> for CurrencyUnit {
     {
         let s = <std::string::String as serde::Deserialize>::deserialize(deserializer)?;
         CurrencyUnit::new(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+impl BorshSerialize for CurrencyUnit {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let s = self.to_string();
+        BorshSerialize::serialize(&s, writer)
+    }
+}
+
+impl BorshDeserialize for CurrencyUnit {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let s: String = BorshDeserialize::deserialize_reader(reader)?;
+        CurrencyUnit::new(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 }
 
@@ -1093,6 +1126,33 @@ mod tests {
             assert!(CurrencyUnit::new(s).is_err(), "should refuse {s:?}");
             assert!(CurrencyUnit::from_str(s).is_err(), "should refuse {s:?}");
         }
+    }
+
+    /// A unit with no entry has no scale to convert by, and must stay `None` rather than
+    /// fall back to zero -- a wrong scale is a valuation off by a power of ten.
+    #[test]
+    fn currency_unit_decimals_cover_the_known_units() {
+        for (s, expected) in [
+            ("btc", Some(8)),
+            ("sat", Some(0)),
+            ("msat", Some(0)),
+            ("usd", Some(2)),
+            ("eur", Some(2)),
+            ("crs", None),
+            ("csat", None),
+        ] {
+            let unit = CurrencyUnit::new(s).expect("new");
+            assert_eq!(unit.decimals(), expected, "{s}");
+            // case is normalized away before the lookup
+            assert_eq!(
+                CurrencyUnit::new(&s.to_uppercase())
+                    .expect("new")
+                    .decimals(),
+                expected,
+                "{s}"
+            );
+        }
+        assert_eq!(DEFAULT_CURRENCY_UNIT.decimals(), Some(0));
     }
 
     #[test]

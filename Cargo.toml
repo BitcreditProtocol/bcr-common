@@ -29,6 +29,7 @@ infer = {version="0.22"}
 nostr = {version = "0.45"}
 rand = {version = "0.8"}
 reqwest = {version = "0.13", default-features = false, features = ["json", "rustls", "query"]}
+rust_decimal = {version = "1", features = ["serde", "borsh", "serde-with-str"]}
 serde = {version = "1.0"}
 serde_json = {version = "1.0"}
 serde_repr = {version = "0.1"}
