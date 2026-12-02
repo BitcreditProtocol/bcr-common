@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 // ----- local imports
 use crate::{
-    core::{BillId, NodeId},
-    ecash,
+    core::{BillId, NodeId, amount},
     wire::{
         bill::{BillIdentParticipant, BillParticipant},
         borsh::{
@@ -42,6 +41,74 @@ pub struct SharedBill {
     pub receiver: bitcoin::PublicKey,
 }
 
+/// `SharedBill` as it is laid out today, frozen.
+///
+/// Nothing here changed when sums gained a unit -- this struct holds none -- and that is
+/// the point: [`EnquireRequest`] wraps it and [`SignedEnquireRequest`] carries a schnorr
+/// signature over those borsh bytes, so a field added, reordered, or re-attributed here
+/// invalidates every signature made by another build, silently and across process
+/// boundaries. The compat test against this copy is what makes that change loud.
+#[derive(BorshSerialize, BorshDeserialize, Serialize, Deserialize, Debug, Clone, ToSchema)]
+pub struct SharedBillV1 {
+    #[schema(value_type = String)]
+    pub bill_id: BillId,
+    pub data: String,
+    #[borsh(
+        serialize_with = "serialize_vec_of_strs",
+        deserialize_with = "deserialize_vec_of_strs"
+    )]
+    #[schema(value_type = Vec<String>)]
+    pub file_urls: Vec<url::Url>,
+    pub hash: String,
+    pub signature: String,
+    #[borsh(
+        serialize_with = "serialize_as_str",
+        deserialize_with = "deserialize_from_str"
+    )]
+    #[schema(value_type = String)]
+    pub receiver: bitcoin::PublicKey,
+}
+
+/// Lossless both ways: the two layouts differ in name only, so a caller can move between
+/// the v1 and v2 endpoints with `.into()`.
+impl From<SharedBill> for SharedBillV1 {
+    fn from(bill: SharedBill) -> Self {
+        Self {
+            bill_id: bill.bill_id,
+            data: bill.data,
+            file_urls: bill.file_urls,
+            hash: bill.hash,
+            signature: bill.signature,
+            receiver: bill.receiver,
+        }
+    }
+}
+
+impl From<SharedBillV1> for SharedBill {
+    fn from(bill: SharedBillV1) -> Self {
+        Self {
+            bill_id: bill.bill_id,
+            data: bill.data,
+            file_urls: bill.file_urls,
+            hash: bill.hash,
+            signature: bill.signature,
+            receiver: bill.receiver,
+        }
+    }
+}
+
+/// [`EnquireRequest`] as the v1 endpoint takes it, over [`SharedBillV1`].
+#[derive(Debug, ToSchema, BorshSerialize, BorshDeserialize)]
+pub struct EnquireRequestV1 {
+    pub content: SharedBillV1,
+    #[borsh(
+        serialize_with = "serialize_as_str",
+        deserialize_with = "deserialize_from_str"
+    )]
+    /// corresponding secret key must be used later in key_client::mint request
+    pub minting_pubkey: cashu::PublicKey,
+}
+
 #[derive(Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize, ToSchema)]
 pub struct BillInfo {
     #[schema(value_type = String)]
@@ -50,10 +117,7 @@ pub struct BillInfo {
     pub drawer: BillIdentParticipant,
     pub payee: BillParticipant,
     pub endorsees: Vec<BillParticipant>,
-    /// In satoshis. This is part of a signed borsh payload (`SignedEnquireRequest`), so it
-    /// cannot gain a unit field without invalidating existing signatures -- a versioned
-    /// successor is needed before a bill here can be denominated in anything else.
-    pub sum: u64,
+    pub sum: amount::Amount,
     #[borsh(
         serialize_with = "serialize_bill_date",
         deserialize_with = "deserialize_bill_date"
@@ -120,10 +184,6 @@ pub enum StatusReply {
         #[serde(with = "time::serde::rfc3339")]
         tstamp: time::OffsetDateTime,
         discounted: u64,
-        /// Terminal status: no `keyset_id` reaches here, so the currency of `discounted`
-        /// would otherwise be lost
-        #[serde(default)]
-        unit: ecash::CurrencyUnit,
     },
     Accepted {
         keyset_id: cashu::Id,
@@ -136,10 +196,6 @@ pub enum StatusReply {
         #[serde(with = "time::serde::rfc3339")]
         tstamp: time::OffsetDateTime,
         discounted: u64,
-        /// Terminal status: no `keyset_id` reaches here, so the currency of `discounted`
-        /// would otherwise be lost
-        #[serde(default)]
-        unit: ecash::CurrencyUnit,
     },
     MintingEnabled {
         keyset_id: cashu::Id,
@@ -200,10 +256,7 @@ pub struct ListReply {
 pub struct LightInfo {
     pub id: uuid::Uuid,
     pub status: InfoReplyDiscriminants,
-    pub sum: u64,
-    /// A list entry carries no keyset id, so the sum needs its own unit
-    #[serde(default)]
-    pub unit: ecash::CurrencyUnit,
+    pub sum: amount::Amount,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -246,10 +299,6 @@ pub enum InfoReply {
         #[serde(with = "time::serde::rfc3339")]
         tstamp: time::OffsetDateTime,
         discounted: u64,
-        /// Terminal status: no `keyset_id` reaches here, so the currency of `discounted`
-        /// would otherwise be lost
-        #[serde(default)]
-        unit: ecash::CurrencyUnit,
     },
     Denied {
         id: uuid::Uuid,
@@ -269,10 +318,6 @@ pub enum InfoReply {
         #[serde(with = "time::serde::rfc3339")]
         tstamp: time::OffsetDateTime,
         discounted: u64,
-        /// Terminal status: no `keyset_id` reaches here, so the currency of `discounted`
-        /// would otherwise be lost
-        #[serde(default)]
-        unit: ecash::CurrencyUnit,
     },
     MintingEnabled {
         id: uuid::Uuid,
@@ -302,9 +347,6 @@ pub enum UpdateQuoteRequest {
     Deny,
     Offer {
         discounted: u64,
-        /// standalone request: no keyset id sibling to resolve the unit from
-        #[serde(default)]
-        unit: ecash::CurrencyUnit,
         #[serde(default, with = "time::serde::rfc3339::option")]
         ttl: Option<time::OffsetDateTime>,
     },
@@ -315,9 +357,6 @@ pub enum UpdateQuoteResponse {
     Denied,
     Offered {
         discounted: u64,
-        /// standalone response: no keyset id sibling to resolve the unit from
-        #[serde(default)]
-        unit: ecash::CurrencyUnit,
         #[serde(with = "time::serde::rfc3339")]
         ttl: time::OffsetDateTime,
     },
@@ -356,6 +395,7 @@ pub struct SharedBillData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ecash;
 
     #[test]
     fn tstamp_json_wire_compat() {
@@ -381,110 +421,154 @@ mod tests {
             drawer: participant.clone(),
             payee: BillParticipant::Ident(participant.clone()),
             endorsees: vec![],
-            sum: 1500,
+            sum: amount::Amount {
+                amount: 1500,
+                ..Default::default()
+            },
             maturity_date: time::macros::date!(2026 - 11 - 03),
             file_urls: vec![],
         }
     }
 
-    /// `OfferExpired` and `Rejected` are the only `discounted`-bearing variants with no
-    /// `keyset_id` to resolve the unit from, so they carry it themselves. A client that
-    /// fetches a terminal quote first must still be able to read the amount.
+    /// A quote's sum has no keyset id beside it, so it carries its own unit. Bodies
+    /// written before `Amount` sent a bare integer, and those still read back as sat.
     #[test]
-    fn terminal_quote_statuses_keep_their_currency() {
-        let tstamp = time::macros::datetime!(2026-08-03 12:00:00 UTC);
+    fn quote_sums_carry_their_unit() {
         let eur = ecash::CurrencyUnit::new("eur").expect("unit");
 
-        let expired = StatusReply::OfferExpired {
-            tstamp,
-            discounted: 1200,
-            unit: eur,
+        let light = LightInfo {
+            id: uuid::Uuid::nil(),
+            status: InfoReplyDiscriminants::Offered,
+            sum: amount::Amount {
+                amount: 1500,
+                unit: eur,
+            },
         };
-        let json = serde_json::to_value(&expired).expect("serialize");
-        assert_eq!(json["status"], "OfferExpired");
-        assert_eq!(json["discounted"], 1200);
-        assert_eq!(json["unit"], "eur");
+        let json = serde_json::to_value(&light).expect("serialize");
+        assert_eq!(json["sum"]["amount"], 1500);
+        assert_eq!(json["sum"]["unit"], "eur");
 
-        let rejected = StatusReply::Rejected {
-            tstamp,
-            discounted: 1200,
-            unit: eur,
+        let legacy = serde_json::json!({
+            "id": uuid::Uuid::nil(),
+            "status": "Offered",
+            "sum": 1500,
+        });
+        let parsed: LightInfo = serde_json::from_value(legacy).expect("deserialize");
+        assert_eq!(parsed.sum.amount, 1500);
+        assert_eq!(parsed.sum.unit, ecash::DEFAULT_CURRENCY_UNIT);
+
+        // the bill inside a quote reply carries its unit the same way
+        let bill = BillInfo {
+            sum: amount::Amount {
+                amount: 1500,
+                unit: eur,
+            },
+            ..sample_bill_info()
+        };
+        let json = serde_json::to_value(&bill).expect("serialize");
+        assert_eq!(json["sum"]["amount"], 1500);
+        assert_eq!(json["sum"]["unit"], "eur");
+    }
+
+    fn sample_shared_bill() -> SharedBill {
+        SharedBill {
+            bill_id: crate::core::test_utils::random_bill_id(),
+            data: String::from("base58-encrypted-blocks"),
+            file_urls: vec![url::Url::parse("https://relay.example/file").expect("url")],
+            hash: String::from("hash"),
+            signature: String::from("signature"),
+            receiver: bitcoin::PublicKey::new(crate::core::generate_random_keypair().public_key()),
+        }
+    }
+
+    /// `SharedBill` is what `SignedEnquireRequest` signs, so its borsh bytes must stay
+    /// exactly what they were. The frozen copy is the alarm: if this fails, every
+    /// signature made by a deployed peer stops verifying.
+    #[test]
+    fn shared_bill_borsh_encoding_is_frozen() {
+        let bill = sample_shared_bill();
+        let v1 = SharedBillV1 {
+            bill_id: bill.bill_id.clone(),
+            data: bill.data.clone(),
+            file_urls: bill.file_urls.clone(),
+            hash: bill.hash.clone(),
+            signature: bill.signature.clone(),
+            receiver: bill.receiver,
+        };
+
+        let bytes = borsh::to_vec(&bill).expect("serialize");
+        let v1_bytes = borsh::to_vec(&v1).expect("serialize");
+        assert_eq!(bytes, v1_bytes);
+
+        // and each layout reads the other's bytes whole, with nothing left over
+        let parsed = SharedBillV1::try_from_slice(&bytes).expect("deserialize");
+        assert_eq!(borsh::to_vec(&parsed).expect("serialize"), v1_bytes);
+        let back = SharedBill::try_from_slice(&v1_bytes).expect("deserialize");
+        assert_eq!(borsh::to_vec(&back).expect("serialize"), bytes);
+    }
+
+    /// The two enquire payloads differ only in which `SharedBill` they name, so the v1 and
+    /// v2 endpoints send identical bytes today. The split is what lets them diverge later
+    /// without a third version, and the conversion keeps callers from caring which they
+    /// hold.
+    #[test]
+    fn the_two_enquire_payloads_agree_byte_for_byte() {
+        let bill = sample_shared_bill();
+        let minting_pubkey = crate::core::generate_random_keypair().public_key();
+
+        let v2 = EnquireRequest {
+            content: bill.clone(),
+            minting_pubkey,
+        };
+        let v1 = EnquireRequestV1 {
+            content: SharedBillV1::from(bill.clone()),
+            minting_pubkey: ecash::public_key_secp2cashu(&minting_pubkey),
         };
         assert_eq!(
-            serde_json::to_value(&rejected).expect("serialize")["unit"],
-            "eur"
+            borsh::to_vec(&v1).expect("serialize"),
+            borsh::to_vec(&v2).expect("serialize")
         );
 
-        // a terminal status written before the field still parses, meaning sat
-        for status in ["OfferExpired", "Rejected"] {
-            let legacy = serde_json::json!({
-                "status": status,
-                "tstamp": "2026-08-03T12:00:00Z",
-                "discounted": 1200,
-            });
-            let parsed: StatusReply = serde_json::from_value(legacy).expect("deserialize");
-            let unit = match parsed {
-                StatusReply::OfferExpired { unit, .. } | StatusReply::Rejected { unit, .. } => unit,
-                other => panic!("expected a terminal status, got {other:?}"),
-            };
-            assert_eq!(unit, ecash::DEFAULT_CURRENCY_UNIT, "{status}");
-        }
-
-        // the same two variants of the admin-facing reply
-        let legacy = serde_json::json!({
-            "status": "OfferExpired",
-            "id": uuid::Uuid::nil(),
-            "bill": serde_json::to_value(sample_bill_info()).expect("bill"),
-            "tstamp": "2026-08-03T12:00:00Z",
-            "discounted": 1200,
-        });
-        let parsed: InfoReply = serde_json::from_value(legacy).expect("deserialize");
-        assert!(
-            matches!(parsed, InfoReply::OfferExpired { unit, .. } if unit == ecash::DEFAULT_CURRENCY_UNIT)
+        // and the conversion is lossless both ways
+        let round_tripped = SharedBill::from(SharedBillV1::from(bill.clone()));
+        assert_eq!(
+            borsh::to_vec(&round_tripped).expect("serialize"),
+            borsh::to_vec(&bill).expect("serialize")
         );
+    }
+
+    /// The two enquire versions must not collide on a path.
+    #[test]
+    fn the_versioned_endpoints_are_distinct() {
+        use crate::client::admin::quote::web_ep;
+        assert_ne!(web_ep::ENQUIRE_V1_EXT, web_ep::ENQUIRE_V2_EXT);
+        assert_ne!(web_ep::ENQUIRE_V1, web_ep::ENQUIRE_V2);
     }
 
     #[test]
     fn option_tstamp_json_wire_compat() {
         let request = UpdateQuoteRequest::Offer {
             discounted: 7,
-            unit: ecash::DEFAULT_CURRENCY_UNIT,
             ttl: Some(time::macros::datetime!(2026-08-03 12:00:00 UTC)),
         };
         let json = serde_json::to_string(&request).unwrap();
         assert_eq!(
             json,
-            r#"{"action":"Offer","discounted":7,"unit":"sat","ttl":"2026-08-03T12:00:00Z"}"#
+            r#"{"action":"Offer","discounted":7,"ttl":"2026-08-03T12:00:00Z"}"#
         );
         let request = UpdateQuoteRequest::Offer {
             discounted: 7,
-            unit: ecash::DEFAULT_CURRENCY_UNIT,
             ttl: None,
         };
         let json = serde_json::to_string(&request).unwrap();
-        assert_eq!(
-            json,
-            r#"{"action":"Offer","discounted":7,"unit":"sat","ttl":null}"#
-        );
-        // a payload predating both optional fields still parses, unit falling back to sat
+        assert_eq!(json, r#"{"action":"Offer","discounted":7,"ttl":null}"#);
+        // a payload predating the optional ttl still parses
         let missing: UpdateQuoteRequest =
             serde_json::from_str(r#"{"action":"Offer","discounted":7}"#).unwrap();
         assert!(matches!(
             missing,
-            UpdateQuoteRequest::Offer { ttl: None, unit, .. } if unit == ecash::DEFAULT_CURRENCY_UNIT
+            UpdateQuoteRequest::Offer { ttl: None, .. }
         ));
-
-        // a non-sat offer survives the round trip
-        let eur = UpdateQuoteRequest::Offer {
-            discounted: 7,
-            unit: ecash::CurrencyUnit::new("eur").expect("unit"),
-            ttl: None,
-        };
-        let json = serde_json::to_string(&eur).unwrap();
-        assert_eq!(
-            json,
-            r#"{"action":"Offer","discounted":7,"unit":"eur","ttl":null}"#
-        );
     }
 
     #[test]

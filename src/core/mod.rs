@@ -3,6 +3,7 @@
 use bitcoin::secp256k1 as secp;
 use thiserror::Error;
 // ----- local modules
+pub mod amount;
 mod billid;
 pub mod htlc;
 pub mod keys;
