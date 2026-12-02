@@ -99,16 +99,17 @@ pub fn sign_ecash(
 ) -> ECashSignatureResult<cashu::BlindSignature> {
     let key = keyset
         .keys
-        .get(&blind.amount)
+        .get(&blind.amount.to_u64())
         .ok_or(ECashSignatureError::NoKeyForAmount(blind.amount))?;
-    let raw_signature = cashu::dhke::sign_message(&key.secret_key, &blind.blinded_secret)?;
+    let key = cashu::SecretKey::from(*key);
+    let raw_signature = cashu::dhke::sign_message(&key, &blind.blinded_secret)?;
     let mut signature = cashu::BlindSignature {
         amount: blind.amount,
         c: raw_signature,
         keyset_id: keyset.id.into(),
         dleq: None,
     };
-    signature.add_dleq_proof(&blind.blinded_secret, &key.secret_key)?;
+    signature.add_dleq_proof(&blind.blinded_secret, &key)?;
     Ok(signature)
 }
 
@@ -135,9 +136,10 @@ pub fn unblind_ecash_signature(
             signature.amount,
         ));
     }
-    let Some(key) = keys.keys.amount_key(signature.amount) else {
+    let Some(key) = keys.keys.get(&signature.amount.to_u64()) else {
         return Err(ECashSignatureError::NoKeyForAmount(signature.amount));
     };
+    let key = ecash::public_key_secp2cashu(key);
     let c = cashu::dhke::unblind_message(&signature.c, &premint.r, &key)?;
     let mut proof = cashu::Proof::new(signature.amount, keys.id.into(), premint.secret, c);
     if let Some(dleq) = signature.dleq {
@@ -349,9 +351,10 @@ pub fn verify_fingerprint_dleq(
             fp.keyset_id,
         ));
     }
-    let Some(mint_pub) = keyset.keys.amount_key(fp.amount) else {
+    let Some(mint_pub) = keyset.keys.get(&fp.amount.to_u64()) else {
         return Err(ECashSignatureError::NoKeyForAmount(fp.amount));
     };
+    let mint_pub = ecash::public_key_secp2cashu(mint_pub);
     let dleq = dleq.ok_or(ECashSignatureError::Cdk12(cdk12::Error::MissingDleqProof))?;
     let c = cashu::PublicKey::from(fp.c);
     let blinded_signature = recompute_blinded_sig(&c, &dleq.r, &mint_pub)?;
@@ -451,13 +454,13 @@ mod tests {
         keyset: &ecash::MintKeySet,
         amount: cashu::Amount,
     ) -> (ProofFingerprint, cashu::ProofDleq) {
-        let keypair = keyset.keys.get(&amount).expect("keys for amount");
+        let secp_sk = keyset.keys.get(&amount.to_u64()).expect("keys for amount");
+        let pk = ecash::public_key_secp2cashu(&secp_sk.public_key(secp::global::SECP256K1));
         let secret = cashu::secret::Secret::new(rand::random::<u64>().to_string());
         let (b_, r) = cashu::dhke::blind_message(secret.as_bytes(), None).expect("blind_message");
         let blinded = cashu::BlindedMessage::new(amount, keyset.id.into(), b_);
         let mut signature = sign_ecash(keyset, &blinded).expect("sign_ecash");
-        let c = cashu::dhke::unblind_message(&signature.c, &r, &keypair.public_key)
-            .expect("unblind_message");
+        let c = cashu::dhke::unblind_message(&signature.c, &r, &pk).expect("unblind_message");
         let dleq = signature.dleq.take().expect("dleq");
         let fp = ProofFingerprint {
             keyset_id: keyset.id.into(),

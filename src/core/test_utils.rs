@@ -60,14 +60,14 @@ pub fn generate_random_ecash_proofs(
 ) -> Vec<cashu::Proof> {
     let mut proofs: Vec<cashu::Proof> = Vec::new();
     for amount in amounts {
-        let keypair = keyset.keys.get(amount).expect("keys for amount");
+        let secp_sk = keyset.keys.get(&amount.to_u64()).expect("keys for amount");
         let secret = cashu::secret::Secret::new(rand::random::<u64>().to_string());
         let (b_, r) =
             cashu::dhke::blind_message(secret.as_bytes(), None).expect("cdk_dhke::blind_message");
-        let c_ =
-            cashu::dhke::sign_message(&keypair.secret_key, &b_).expect("cdk_dhke::sign_message");
-        let c =
-            cashu::dhke::unblind_message(&c_, &r, &keypair.public_key).expect("unblind_message");
+        let sk = cashu::SecretKey::from(*secp_sk);
+        let c_ = cashu::dhke::sign_message(&sk, &b_).expect("cdk_dhke::sign_message");
+        let pk = cashu::PublicKey::from(secp_sk.public_key(secp::global::SECP256K1));
+        let c = cashu::dhke::unblind_message(&c_, &r, &pk).expect("unblind_message");
         proofs.push(cashu::Proof::new(*amount, keyset.id.into(), secret, c));
     }
     proofs

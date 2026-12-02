@@ -1,6 +1,6 @@
 use core::fmt;
 // ----- standard library imports
-use std::str::FromStr;
+use std::{collections::BTreeMap, ops::Deref, str::FromStr};
 // ----- extra library imports
 use bitcoin::{
     bip32 as btc32,
@@ -305,6 +305,7 @@ impl From<Proof> for cashu::Proof {
     }
 }
 
+type KeysType = BTreeMap<u64, String>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct KeySet {
     #[schema(value_type = String)]
@@ -312,7 +313,8 @@ pub struct KeySet {
     pub unit: CurrencyUnit,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
-    pub keys: cashu::Keys,
+    #[schema(value_type = KeysType)]
+    pub keys: BTreeMap<u64, secp::PublicKey>,
     #[serde(default)]
     pub input_fee_ppk: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -322,12 +324,20 @@ pub struct KeySet {
 impl TryFrom<cashu::KeySet> for KeySet {
     type Error = Error;
     fn try_from(keyset: cashu::KeySet) -> Result<Self> {
+        let keys = keyset
+            .keys
+            .iter()
+            .map(|(amount, key)| {
+                let secp_key = public_key_cashu2secp(key);
+                Ok((amount.to_u64(), secp_key))
+            })
+            .collect::<Result<BTreeMap<u64, secp::PublicKey>>>()?;
         let unit = keyset.unit.try_into()?;
         Ok(Self {
             id: keyset.id.into(),
             unit,
             active: keyset.active,
-            keys: keyset.keys,
+            keys,
             input_fee_ppk: keyset.input_fee_ppk,
             final_expiry: keyset.final_expiry,
         })
@@ -336,11 +346,17 @@ impl TryFrom<cashu::KeySet> for KeySet {
 
 impl From<KeySet> for cashu::KeySet {
     fn from(keyset: KeySet) -> Self {
+        let keys_map = keyset
+            .keys
+            .into_iter()
+            .map(|(amount, key)| (cashu::Amount::from(amount), public_key_secp2cashu(&key)))
+            .collect::<BTreeMap<cashu::Amount, cashu::PublicKey>>();
+        let keys = cashu::nuts::Keys::new(keys_map);
         Self {
             id: keyset.id.into(),
             unit: keyset.unit.into(),
             active: keyset.active,
-            keys: keyset.keys,
+            keys,
             input_fee_ppk: keyset.input_fee_ppk,
             final_expiry: keyset.final_expiry,
         }
@@ -388,9 +404,18 @@ impl From<KeySetInfo> for cashu::KeySetInfo {
 pub struct MintKeySet {
     pub id: Id,
     pub unit: CurrencyUnit,
-    pub keys: cashu::nut01::MintKeys,
+    pub keys: BTreeMap<u64, secp::SecretKey>,
     pub input_fee_ppk: u64,
     pub final_expiry: Option<u64>,
+}
+
+pub(crate) fn secret_to_public_keymap(
+    secrets: BTreeMap<u64, secp::SecretKey>,
+) -> BTreeMap<u64, secp::PublicKey> {
+    secrets
+        .into_iter()
+        .map(|(amount, secret)| (amount, secret.public_key(secp::global::SECP256K1)))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -410,10 +435,18 @@ impl TryFrom<cashu::MintKeySet> for MintKeySet {
     type Error = Error;
     fn try_from(keyset: cashu::MintKeySet) -> Result<Self> {
         let unit = keyset.unit.try_into()?;
+        let keys = keyset
+            .keys
+            .iter()
+            .map(|(amount, key)| {
+                let secp = *key.secret_key.deref();
+                (amount.to_u64(), secp)
+            })
+            .collect();
         Ok(Self {
             id: keyset.id.into(),
             unit,
-            keys: keyset.keys,
+            keys,
             input_fee_ppk: keyset.input_fee_ppk,
             final_expiry: keyset.final_expiry,
         })
@@ -422,10 +455,18 @@ impl TryFrom<cashu::MintKeySet> for MintKeySet {
 
 impl From<MintKeySet> for cashu::MintKeySet {
     fn from(keyset: MintKeySet) -> Self {
+        let keys_map = keyset
+            .keys
+            .into_iter()
+            .map(|(amount, secret)| {
+                let pair = cashu::nut01::MintKeyPair::from_secret_key(secret.into());
+                (cashu::Amount::from(amount), pair)
+            })
+            .collect::<BTreeMap<cashu::Amount, cashu::nut01::MintKeyPair>>();
         Self {
             id: keyset.id.into(),
             unit: keyset.unit.into(),
-            keys: keyset.keys,
+            keys: cashu::nut01::MintKeys::new(keys_map),
             input_fee_ppk: keyset.input_fee_ppk,
             final_expiry: keyset.final_expiry,
         }
@@ -450,7 +491,7 @@ impl From<MintKeySet> for KeySet {
             id: keyset.id,
             unit: keyset.unit,
             active: None,
-            keys: keyset.keys.into(),
+            keys: secret_to_public_keymap(keyset.keys),
             input_fee_ppk: keyset.input_fee_ppk,
             final_expiry: keyset.final_expiry,
         }
@@ -521,14 +562,14 @@ pub mod test_utils {
     pub fn generate_random_proofs(keyset: &MintKeySet, amounts: &[cashu::Amount]) -> Vec<Proof> {
         let mut proofs: Vec<Proof> = Vec::new();
         for amount in amounts {
-            let keypair = keyset.keys.get(amount).expect("keys for amount");
+            let secp_sk = keyset.keys.get(&amount.to_u64()).expect("keys for amount");
             let secret = cashu::secret::Secret::new(rand::random::<u64>().to_string());
             let (b_, r) = cashu::dhke::blind_message(secret.as_bytes(), None)
                 .expect("cdk_dhke::blind_message");
-            let c_ = cashu::dhke::sign_message(&keypair.secret_key, &b_)
-                .expect("cdk_dhke::sign_message");
-            let c = cashu::dhke::unblind_message(&c_, &r, &keypair.public_key)
-                .expect("unblind_message");
+            let sk = cashu::SecretKey::from(*secp_sk);
+            let c_ = cashu::dhke::sign_message(&sk, &b_).expect("cdk_dhke::sign_message");
+            let pk = cashu::PublicKey::from(secp_sk.public_key(secp::global::SECP256K1));
+            let c = cashu::dhke::unblind_message(&c_, &r, &pk).expect("unblind_message");
             let p = Proof {
                 amount: amount.to_u64(),
                 keyset_id: keyset.id,
@@ -939,19 +980,34 @@ mod tests {
         assert_eq!(Id::from(deserialized.id), keyset.id);
     }
 
+    /// `MintKeySet` holds the mint's secret keys and never goes on a wire, so it no
+    /// longer mirrors cashu's JSON shape (bare secrets, not `{public_key, secret_key}`
+    /// pairs). What must still hold is that the conversions lose no key material and
+    /// that the public keys cashu derives are the ones we would derive ourselves.
     #[test]
-    fn mintkeyset_json_wire_compat() {
-        let cashu_mint_keyset = core_tests::generate_random_ecash_keyset().1;
-        let mint_keyset = MintKeySet {
-            id: cashu_mint_keyset.id,
-            unit: cashu_mint_keyset.unit,
-            keys: cashu_mint_keyset.keys,
-            input_fee_ppk: cashu_mint_keyset.input_fee_ppk,
-            final_expiry: cashu_mint_keyset.final_expiry,
-        };
+    fn mintkeyset_cashu_conversions_round_trip() {
+        let mint_keyset = core_tests::generate_random_ecash_keyset().1;
+        assert!(!mint_keyset.keys.is_empty(), "fixture has keys");
+
+        let cashu_keyset = cashu::MintKeySet::from(mint_keyset.clone());
+        for (amount, secret) in mint_keyset.keys.iter() {
+            let pair = cashu_keyset
+                .keys
+                .get(&cashu::Amount::from(*amount))
+                .expect("keys for amount");
+            assert_eq!(*pair.secret_key.deref(), *secret);
+            assert_eq!(
+                pair.public_key,
+                public_key_secp2cashu(&secret.public_key(secp::global::SECP256K1))
+            );
+        }
+
+        let back = MintKeySet::try_from(cashu_keyset).expect("convert");
+        assert_eq!(back, mint_keyset);
+
         let bytes = serde_json::to_vec(&mint_keyset).expect("serialize");
-        let deserialized: cashu::MintKeySet = serde_json::from_slice(&bytes).expect("deserialize");
-        assert_eq!(deserialized.keys, mint_keyset.keys);
+        let deserialized: MintKeySet = serde_json::from_slice(&bytes).expect("deserialize");
+        assert_eq!(deserialized, mint_keyset);
     }
 
     /// `y` and `total_amount` must agree with cashu's, since the mint is the one

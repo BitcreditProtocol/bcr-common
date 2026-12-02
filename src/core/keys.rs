@@ -7,11 +7,7 @@ use crate::ecash;
 
 /// Denominations and input fee of a keyset, for splitting amounts.
 pub fn to_fee_and_amounts(keyset: &ecash::KeySet) -> cashu::amount::FeeAndAmounts {
-    let amounts = keyset
-        .keys
-        .iter()
-        .map(|(amount, _)| amount.to_u64())
-        .collect();
+    let amounts = keyset.keys.keys().copied().collect();
     (keyset.input_fee_ppk, amounts).into()
 }
 
@@ -21,7 +17,7 @@ pub fn to_keyset(keyset: &ecash::MintKeySet, active: Option<bool>) -> ecash::Key
         id: keyset.id,
         unit: keyset.unit,
         active,
-        keys: keyset.keys.clone().into(),
+        keys: ecash::secret_to_public_keymap(keyset.keys.clone()),
         input_fee_ppk: keyset.input_fee_ppk,
         final_expiry: keyset.final_expiry,
     }
