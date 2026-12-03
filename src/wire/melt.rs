@@ -235,11 +235,6 @@ mod tests {
     // for two reasons: those generate a random keypair, and `sign_schnorr` mixes in
     // auxiliary randomness, so even a fixed key would not give fixed bytes. Nothing
     // verifies the signature while serializing -- it has to be stable, not valid.
-    //
-    // If one of these fails after a dependency bump rather than a local edit, that is
-    // not a flaky test: `Cargo.lock` is not committed and these bytes include `Display`
-    // output from `cashu` and `bitcoin` types, so a change there is a real wire change
-    // arriving through a dependency.
 
     /// secp256k1 generator point, compressed -- recognisable rather than arbitrary.
     const FIXED_PUBKEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";

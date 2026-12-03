@@ -48,7 +48,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --locked --verbose
         env:
           LLVM_PROFILE_FILE: "target/coverage/prof/%p-%m.profraw"
           RUSTFLAGS: "-Cinstrument-coverage"
