@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 // ----- local imports
 use crate::{
-    core::{BillId, NodeId},
+    core::{BillId, NodeId, amount},
     ecash,
     wire::{
         borsh::{deserialize_vec_of_strs, serialize_vec_of_strs},
@@ -62,8 +62,7 @@ pub struct BillWaitingForRecourseState {
 #[derive(Debug, Serialize, Deserialize, Clone, ToSchema)]
 pub struct BillWaitingStatePaymentData {
     pub time_of_request: u64,
-    pub currency: String,
-    pub sum: String,
+    pub sum: amount::Amount,
     pub address_to_pay: String,
     pub tx_id: Option<String>,
     pub in_mempool: bool,
@@ -146,8 +145,7 @@ pub struct BillData {
     pub city_of_issuing: String,
     pub country_of_payment: String,
     pub city_of_payment: String,
-    pub currency: String,
-    pub sum: String,
+    pub sum: amount::Amount,
     pub files: Vec<File>,
     pub active_notification: Option<Notification>,
 }
@@ -163,8 +161,7 @@ impl Default for BillData {
             city_of_issuing: String::default(),
             country_of_payment: String::default(),
             city_of_payment: String::default(),
-            currency: String::default(),
-            sum: String::default(),
+            sum: amount::Amount::default(),
             files: Vec::default(),
             active_notification: None,
         }
@@ -260,7 +257,8 @@ pub enum NotificationType {
 pub struct RequestToPayBitcreditBillPayload {
     #[schema(value_type = String)]
     pub bill_id: BillId,
-    pub currency: String,
+    #[schema(value_type = String)]
+    pub currency: ecash::CurrencyUnit,
     #[serde(with = "time::serde::rfc3339")]
     pub deadline: time::OffsetDateTime,
     #[schema(value_type = String)]
@@ -350,10 +348,7 @@ pub struct LightBillIdentParticipantWithAddress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillShortDescription {
     pub id: BillId,
-    pub sum: u64,
-    /// A bill can be issued in any currency, so `sum` alone does not identify a value
-    #[serde(default)]
-    pub unit: ecash::CurrencyUnit,
+    pub sum: amount::Amount,
     pub recipient: bitcoin::Address<bitcoin::address::NetworkUnchecked>,
 }
 
@@ -371,8 +366,7 @@ pub struct BillHistoryBlock {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BillHistoryBlockPaymentData {
-    pub sum: String,
-    pub currency: String,
+    pub sum: amount::Amount,
     pub payment_address: String,
 }
 
@@ -417,8 +411,7 @@ pub enum BillCallerPayment {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BillCallerPaymentState {
     pub time_of_request: u64,
-    pub sum: String,
-    pub currency: String,
+    pub sum: amount::Amount,
     pub address_to_pay: String,
     pub status: PaymentStatus,
     pub payment_deadline: u64,
@@ -462,10 +455,7 @@ pub struct BillBalanceEntry {
     pub issue_date: time::Date,
     #[serde(with = "crate::wire::bill_date")]
     pub maturity_date: time::Date,
-    pub sum: String,
-    /// A bill can be issued in any currency, so `sum` alone does not identify a value
-    #[serde(default)]
-    pub unit: ecash::CurrencyUnit,
+    pub sum: amount::Amount,
     pub paid: bool,
 }
 
@@ -473,52 +463,86 @@ pub struct BillBalanceEntry {
 mod tests {
     use super::*;
 
-    /// A bill's sum is denominated in the bill's own currency, so every value that is not
-    /// already paired with a `currency` field carries a unit. Payloads written before the
-    /// field still parse, falling back to sat.
+    /// A bill's sum is denominated in the bill's own currency, so every sum on the wire
+    /// carries its unit next to the integer amount instead of a bare number.
     #[test]
     fn bill_sums_carry_their_unit() {
         let entry = BillBalanceEntry {
             id: crate::core::test_utils::random_bill_id(),
             issue_date: time::macros::date!(2026 - 08 - 03),
             maturity_date: time::macros::date!(2026 - 11 - 03),
-            sum: String::from("1500"),
-            unit: ecash::CurrencyUnit::new("eur").expect("unit"),
+            sum: amount::Amount {
+                amount: 1500,
+                unit: ecash::CurrencyUnit::new("eur").expect("unit"),
+            },
             paid: false,
         };
         let json = serde_json::to_value(&entry).expect("serialize");
-        assert_eq!(json["unit"], "eur");
-        assert_eq!(json["sum"], "1500");
+        assert_eq!(json["sum"]["amount"], 1500);
+        assert_eq!(json["sum"]["unit"], "eur");
+        let parsed: BillBalanceEntry = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(parsed.sum, entry.sum);
+
+        let short = BillShortDescription {
+            id: entry.id.clone(),
+            sum: amount::Amount {
+                amount: 1500,
+                unit: ecash::CurrencyUnit::new("usd").expect("unit"),
+            },
+            recipient: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+                .parse()
+                .expect("valid address"),
+        };
+        let json = serde_json::to_value(&short).expect("serialize");
+        assert_eq!(json["sum"]["amount"], 1500);
+        assert_eq!(json["sum"]["unit"], "usd");
+        let parsed: BillShortDescription = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(parsed.sum, short.sum);
+    }
+
+    /// Sums written before `Amount` existed travelled as a bare integer or a decimal
+    /// string with no unit beside them. Those payloads still parse, falling back to sat.
+    #[test]
+    fn legacy_unit_less_bill_sums_still_parse() {
+        let id = crate::core::test_utils::random_bill_id();
 
         let legacy = serde_json::json!({
-            "id": entry.id.to_string(),
+            "id": id.to_string(),
             "issue_date": "2026-08-03",
             "maturity_date": "2026-11-03",
             "sum": "1500",
             "paid": false,
         });
         let parsed: BillBalanceEntry = serde_json::from_value(legacy).expect("deserialize");
-        assert_eq!(parsed.unit, ecash::DEFAULT_CURRENCY_UNIT);
-
-        let short = BillShortDescription {
-            id: entry.id.clone(),
-            sum: 1500,
-            unit: ecash::CurrencyUnit::new("usd").expect("unit"),
-            recipient: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
-                .parse()
-                .expect("valid address"),
-        };
-        let json = serde_json::to_value(&short).expect("serialize");
-        assert_eq!(json["unit"], "usd");
+        assert_eq!(parsed.sum.amount, 1500);
+        assert_eq!(parsed.sum.unit, ecash::DEFAULT_CURRENCY_UNIT);
 
         let legacy = serde_json::json!({
-            "id": entry.id.to_string(),
+            "id": id.to_string(),
             "sum": 1500,
             "recipient": "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
         });
         let parsed: BillShortDescription = serde_json::from_value(legacy).expect("deserialize");
-        assert_eq!(parsed.unit, ecash::DEFAULT_CURRENCY_UNIT);
-        assert_eq!(parsed.sum, 1500);
+        assert_eq!(parsed.sum.amount, 1500);
+        assert_eq!(parsed.sum.unit, ecash::DEFAULT_CURRENCY_UNIT);
+
+        // the current shape with the unit omitted falls back the same way
+        let partial = serde_json::json!({
+            "id": id.to_string(),
+            "sum": { "amount": 1500 },
+            "recipient": "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
+        });
+        let parsed: BillShortDescription = serde_json::from_value(partial).expect("deserialize");
+        assert_eq!(parsed.sum.unit, ecash::DEFAULT_CURRENCY_UNIT);
+    }
+
+    /// `BillData::default` leans on `Amount::default`, which must be zero sat rather than
+    /// zero of some unnamed currency.
+    #[test]
+    fn default_bill_sum_is_zero_sat() {
+        let data = BillData::default();
+        assert_eq!(data.sum.amount, 0);
+        assert_eq!(data.sum.unit, ecash::DEFAULT_CURRENCY_UNIT);
     }
 
     #[test]

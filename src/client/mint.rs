@@ -388,6 +388,37 @@ impl Client {
     // Quote service – public endpoints
     // -------------------------------------------------------------------------
 
+    /// The v1 enquire, over [`wire_quotes::SharedBillV1`]. A caller holding the current
+    /// `SharedBill` converts with `.into()`, or calls [`Self::enquire_v2`] instead.
+    #[deprecated(note = "use `enquire` instead")]
+    pub async fn enquire_v1(
+        &self,
+        bill: wire_quotes::SharedBillV1,
+        minting_pubkey: cashu::PublicKey,
+        signing_key: &secp::Keypair,
+    ) -> Result<Uuid> {
+        let request = wire_quotes::EnquireRequestV1 {
+            content: bill,
+            minting_pubkey,
+        };
+        let (content, sig) = signature::serialize_n_schnorr_sign_borsh_msg(&request, signing_key)?;
+        let signed = wire_quotes::SignedEnquireRequest {
+            content,
+            signature: sig,
+        };
+        let url = self
+            .base
+            .join(quote::web_ep::ENQUIRE_V1_EXT)
+            .expect("enquire relative path");
+        let response: wire_quotes::EnquireReply = self
+            .cl
+            .post(url, &signed)
+            .await
+            .map_err(quote::Error::from)?;
+        Ok(response.id)
+    }
+
+    /// The v2 enquire, over the current [`wire_quotes::SharedBill`].
     pub async fn enquire(
         &self,
         bill: wire_quotes::SharedBill,
@@ -405,7 +436,7 @@ impl Client {
         };
         let url = self
             .base
-            .join(quote::web_ep::ENQUIRE_V1_EXT)
+            .join(quote::web_ep::ENQUIRE_V2_EXT)
             .expect("enquire relative path");
         let response: wire_quotes::EnquireReply = self
             .cl
@@ -1238,12 +1269,10 @@ mod wallet_wire_contract {
         assert_eq!(discounted.to_sat(), 1200);
         assert_eq!(pk, crate::ecash::public_key_secp2cashu(&wallet_pubkey));
 
-        // a terminal status now carries a unit; an old wallet must ignore it and still
-        // read the amount it already knew about
+        // a terminal status still serializes to exactly the body an old wallet expects
         let expired = wire_quotes::StatusReply::OfferExpired {
             tstamp: time::macros::datetime!(2026-08-03 12:00:00 UTC),
             discounted: 1200,
-            unit: ecash::CurrencyUnit::new("eur").expect("unit"),
         };
         let json = serde_json::to_string(&expired).expect("serialize");
         let legacy: LegacyStatusReply = serde_json::from_str(&json).expect("legacy wallet parses");
