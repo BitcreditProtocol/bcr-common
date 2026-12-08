@@ -5,10 +5,7 @@ use serde::{Deserialize, Serialize};
 // ----- local imports
 use crate::{
     core::BillId,
-    wire::borsh::{
-        deserialize_from_str, deserialize_from_u64, deserialize_tstamp, serialize_as_str,
-        serialize_as_u64, serialize_tstamp,
-    },
+    wire::borsh::{deserialize_from_str, deserialize_tstamp, serialize_as_str, serialize_tstamp},
 };
 
 /// --------------------------- request to mint from ebill description
@@ -37,11 +34,7 @@ pub struct RequestToMeltDesc {
         deserialize_with = "deserialize_from_str"
     )]
     pub qid: uuid::Uuid,
-    #[borsh(
-        serialize_with = "serialize_as_u64",
-        deserialize_with = "deserialize_from_u64"
-    )]
-    pub amount: cashu::Amount,
+    pub amount: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -113,7 +106,7 @@ mod tests {
     fn sample_request_to_melt() -> RequestToMeltDesc {
         RequestToMeltDesc {
             qid: uuid::Uuid::from_u128(42),
-            amount: cashu::Amount::from(2000u64),
+            amount: 2000u64,
         }
     }
 

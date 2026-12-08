@@ -1228,7 +1228,7 @@ mod wallet_wire_contract {
 
     #[test]
     fn a_legacy_wallet_still_reads_the_quote_status_it_polls() {
-        let keyset_id = cashu::Id::from(sample_proof().keyset_id);
+        let keyset_id = ecash::Id::from(sample_proof().keyset_id);
         let wallet_pubkey = crate::core::generate_random_keypair().public_key();
         let reply = wire_quotes::StatusReply::MintingEnabled {
             keyset_id,
@@ -1246,7 +1246,7 @@ mod wallet_wire_contract {
         else {
             panic!("variant tag changed: {json}");
         };
-        assert_eq!(kid, keyset_id);
+        assert_eq!(kid, keyset_id.into());
         assert_eq!(discounted.to_sat(), 1200);
         assert_eq!(minted_amount, cashu::Amount::from(1000u64));
 
@@ -1266,7 +1266,7 @@ mod wallet_wire_contract {
         else {
             panic!("variant tag changed: {json}");
         };
-        assert_eq!(kid, keyset_id);
+        assert_eq!(kid, keyset_id.into());
         assert_eq!(discounted.to_sat(), 1200);
         assert_eq!(pk, crate::ecash::public_key_secp2cashu(&wallet_pubkey));
 
