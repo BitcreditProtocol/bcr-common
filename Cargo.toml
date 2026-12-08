@@ -13,7 +13,7 @@ clwdr-client = ["dep:async-nats", "dep:bytes", "dep:frost-secp256k1-tr"]
 webpki-roots = ["dep:webpki-root-certs", "reqwest/rustls"]
 
 [dependencies]
-async-nats = {version = "0.52", optional = true}
+async-nats = {version = "0.53", optional = true}
 bip39 = {version = "3.0"}
 bitcoin = {version = "0.32", features = ["serde"]}
 # WARNING: do not use this direct dependency, this is a solely for the purpose of enabling "global-context"
