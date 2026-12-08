@@ -41,7 +41,7 @@ pub struct OnchainMintQuoteResponseBody {
     pub quote: uuid::Uuid,
     /// Bitcoin address to send payment
     pub address: String,
-    /// Amount to pay including fees
+    /// Minimum amount to pay
     #[borsh(
         serialize_with = "serialize_btc_amount",
         deserialize_with = "deserialize_btc_amount"
@@ -76,7 +76,7 @@ pub struct OnchainMintQuoteResponseBodyV1 {
     pub quote: uuid::Uuid,
     /// Bitcoin address to send payment
     pub address: String,
-    /// Amount to pay including fees
+    /// Minimum amount to pay
     #[borsh(
         serialize_with = "serialize_btc_amount",
         deserialize_with = "deserialize_btc_amount"
