@@ -27,6 +27,9 @@ pub struct OnchainMintQuoteRequest {
     #[schema(value_type = String)]
     #[serde(with = "secp_compat")]
     pub wallet_key: secp::PublicKey,
+    #[schema(value_type = Option<u64>)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<Amount>,
 }
 
 /// Onchain Mint quote response body
@@ -344,6 +347,7 @@ mod tests {
             let request = OnchainMintQuoteRequest {
                 blinded_messages: vec![],
                 wallet_key,
+                amount: None,
             };
             let v1 = OnchainMintQuoteRequestV1 {
                 blinded_messages: vec![],
