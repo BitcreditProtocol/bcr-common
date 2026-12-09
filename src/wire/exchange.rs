@@ -5,8 +5,9 @@ use bitcoin::secp256k1::{self as secp, Message, SECP256K1};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 // ----- local imports
-use crate::wire::{
-    attestation::fp_digest, borsh as wire_borsh, common::secp_compat, keys as wire_keys,
+use crate::{
+    ecash,
+    wire::{attestation::fp_digest, borsh as wire_borsh, common::secp_compat, keys as wire_keys},
 };
 
 // ----- end imports
@@ -51,10 +52,8 @@ pub const DOMAIN_TAG_REDEEM: &[u8] = b"bcr/exchange/redeem/v1";
 
 /// `SHA256(borsh(outputs))`. Order-preserving, unlike `fp_digest`: the mint returns
 /// signatures positionally.
-pub fn outputs_digest(outputs: &[cashu::BlindedMessage]) -> [u8; 32] {
-    let mut bytes = Vec::new();
-    wire_borsh::serialize_vecof_blindedmessage(outputs, &mut bytes)
-        .expect("borsh serialization of blinded messages");
+pub fn outputs_digest(outputs: &[ecash::BlindedMessage]) -> [u8; 32] {
+    let bytes = borsh::to_vec(outputs).expect("borsh serialization of blinded messages");
     Sha256::hash(&bytes).to_byte_array()
 }
 
@@ -62,7 +61,7 @@ pub fn outputs_digest(outputs: &[cashu::BlindedMessage]) -> [u8; 32] {
 pub fn redemption_digest(
     alpha_id: &secp::PublicKey,
     exchange_digest: &[u8; 32],
-    outputs: &[cashu::BlindedMessage],
+    outputs: &[ecash::BlindedMessage],
 ) -> [u8; 32] {
     let mut msg = Vec::with_capacity(DOMAIN_TAG_REDEEM.len() + 33 + 32 + 32);
     msg.extend_from_slice(DOMAIN_TAG_REDEEM);
@@ -236,12 +235,11 @@ pub struct RecordOfflineExchangeResponse {
 ///--------------------------- Redeem Offline Exchange (Wallet -> Alpha)
 /// Claims an exchange the alpha spent at close but never issued against. The authority
 /// is the key the spend entry recorded, so the request names none of its own.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RedeemOfflineExchangeRequest {
     pub exchange_digest: [u8; 32],
-    pub outputs: Vec<cashu::BlindedMessage>,
+    pub outputs: Vec<ecash::BlindedMessage>,
     /// Over the redemption digest.
-    #[schema(value_type = String)]
     pub wallet_signature: secp::schnorr::Signature,
 }
 
@@ -249,7 +247,7 @@ impl RedeemOfflineExchangeRequest {
     pub fn new(
         alpha_id: &secp::PublicKey,
         exchange_digest: [u8; 32],
-        outputs: Vec<cashu::BlindedMessage>,
+        outputs: Vec<ecash::BlindedMessage>,
         wallet_kp: &secp::Keypair,
     ) -> Self {
         let digest = redemption_digest(alpha_id, &exchange_digest, &outputs);
@@ -265,10 +263,15 @@ impl RedeemOfflineExchangeRequest {
         &self,
         alpha_id: &secp::PublicKey,
         wallet_pk: &secp::PublicKey,
-        amount: cashu::Amount,
+        amount: u64,
     ) -> Result<(), ExchangeError> {
-        let total = cashu::Amount::try_sum(self.outputs.iter().map(|o| o.amount))
-            .map_err(|_| ExchangeError::AmountMismatch)?;
+        // Checked: the outputs are attacker-chosen, and a plain sum would wrap in
+        // release and let a set totalling `amount` mod 2^64 claim the exchange.
+        let total = self
+            .outputs
+            .iter()
+            .try_fold(0u64, |acc, output| acc.checked_add(output.amount))
+            .ok_or(ExchangeError::AmountMismatch)?;
         if total != amount {
             return Err(ExchangeError::AmountMismatch);
         }
@@ -348,10 +351,10 @@ pub mod tests_support {
         secp::Keypair::new_global(&mut rand::thread_rng())
     }
 
-    pub fn sample_outputs(amounts: &[u64]) -> Vec<cashu::BlindedMessage> {
+    pub fn sample_outputs(amounts: &[u64]) -> Vec<ecash::BlindedMessage> {
         let (_, keyset) = core_tests::generate_random_ecash_keyset();
         let amounts: Vec<cashu::Amount> = amounts.iter().map(|a| cashu::Amount::from(*a)).collect();
-        core_tests::generate_random_ecash_blindedmessages(keyset.id.into(), &amounts)
+        ecash::test_utils::generate_random_blindedmessages(keyset.id.into(), &amounts)
             .into_iter()
             .map(|(msg, _, _)| msg)
             .collect()
@@ -599,7 +602,7 @@ mod tests {
 
         // Same blinded secrets, different amount: the digest still has to move.
         let mut inflated = outputs.clone();
-        inflated[0].amount = cashu::Amount::from(64_u64);
+        inflated[0].amount = 64_u64;
         assert_ne!(redemption_digest(&alpha, &exchange, &inflated), original);
 
         let mut rekeyed = outputs.clone();
@@ -622,7 +625,7 @@ mod tests {
         let alpha = wallet().public_key();
         let wallet_kp = wallet();
         let wallet_pk = wallet_kp.public_key();
-        let amount = cashu::Amount::from(3_u64);
+        let amount = 3_u64;
         let req = RedeemOfflineExchangeRequest::new(
             &alpha,
             [7u8; 32],
@@ -662,15 +665,25 @@ mod tests {
 
         // Correctly signed for its own outputs, but the entry owes less than they ask.
         assert!(matches!(
-            req.verify(&alpha, &wallet_pk, cashu::Amount::from(2_u64)),
+            req.verify(&alpha, &wallet_pk, 2_u64),
             Err(ExchangeError::AmountMismatch)
         ));
         // Overflowing outputs report a mismatch rather than panicking the mint.
         let mut overflowing = req.clone();
-        overflowing.outputs[0].amount = cashu::Amount::from(u64::MAX);
-        overflowing.outputs[1].amount = cashu::Amount::from(u64::MAX);
+        overflowing.outputs[0].amount = u64::MAX;
+        overflowing.outputs[1].amount = u64::MAX;
         assert!(matches!(
-            overflowing.verify(&alpha, &wallet_pk, cashu::Amount::from(3_u64)),
+            overflowing.verify(&alpha, &wallet_pk, 3_u64),
+            Err(ExchangeError::AmountMismatch)
+        ));
+        // u64::MAX + 4 is 3 once it wraps, so an unchecked sum would let these two
+        // outputs claim an exchange owing 3. Only a release build wraps, which is why
+        // the pair above cannot stand in for this one: it merely panics in debug.
+        let mut wrapping = req.clone();
+        wrapping.outputs[0].amount = u64::MAX;
+        wrapping.outputs[1].amount = 4;
+        assert!(matches!(
+            wrapping.verify(&alpha, &wallet_pk, 3_u64),
             Err(ExchangeError::AmountMismatch)
         ));
     }
@@ -689,7 +702,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&req).expect("ser")).expect("de");
         assert_eq!(back.exchange_digest, req.exchange_digest);
         assert_eq!(back.wallet_signature, req.wallet_signature);
-        back.verify(&alpha, &wallet_kp.public_key(), cashu::Amount::from(3_u64))
+        back.verify(&alpha, &wallet_kp.public_key(), 3_u64)
             .expect("survives the wire");
     }
 
@@ -902,16 +915,137 @@ mod tests {
             );
         }
 
+        fn frozen_blinded_secret(n: u8) -> cashu::PublicKey {
+            cashu::PublicKey::from_slice(&frozen_key(n).serialize()).expect("blinded secret")
+        }
+
+        fn frozen_signature(n: u8) -> secp::schnorr::Signature {
+            secp::schnorr::Signature::from_slice(&[n; 64]).expect("signature")
+        }
+
+        fn frozen_output(
+            amount: u64,
+            n: u8,
+            witness: Option<ecash::Witness>,
+        ) -> ecash::BlindedMessage {
+            ecash::BlindedMessage {
+                amount,
+                keyset_id: frozen_keyset_id(),
+                blinded_secret: frozen_blinded_secret(n),
+                witness,
+            }
+        }
+
+        /// Outputs with no witness at all, which is every redemption this crate can
+        /// build: each blinded-message factory sets `witness: None`.
+        fn frozen_outputs() -> Vec<ecash::BlindedMessage> {
+            vec![frozen_output(8, 1, None), frozen_output(2, 2, None)]
+        }
+
+        /// `outputs_digest` moved from `wire_borsh::serialize_vecof_blindedmessage` over
+        /// `cashu::BlindedMessage` to the derived borsh of `ecash::BlindedMessage`, and a
+        /// wallet's redemption signature commits to those bytes. The vectors below were
+        /// produced by running `outputs_digest` on master (144201e) over the equivalent
+        /// `cashu::BlindedMessage` values, so an equality here is a cross-version claim,
+        /// not the current code agreeing with itself.
+        ///
+        /// Everything but the HTLC witness survives: field order, the `u64` amount,
+        /// `ecash::Id::to_bytes()` against `cashu::Id::to_bytes()`, and
+        /// `serialize_pubkey_bytes` against the legacy `[u8; 33]`.
+        #[test]
+        fn outputs_digest_matches_the_pre_migration_encoding() {
+            let preimage = String::from("0f1e2d3c");
+
+            assert_eq!(
+                outputs_digest(&frozen_outputs()).as_hex().to_string(),
+                "2c921519413aacac42583d79d88b02b95d84bb05b3b7cfd051a50293222ee583",
+                "witness-less outputs must encode exactly as they did before",
+            );
+
+            let htlc_signed = vec![frozen_output(
+                8,
+                1,
+                Some(ecash::Witness::HTLC(ecash::HTLCWitness {
+                    preimage: preimage.clone(),
+                    signatures: vec![frozen_signature(9)],
+                })),
+            )];
+            assert_eq!(
+                outputs_digest(&htlc_signed).as_hex().to_string(),
+                "7598ee2e09f211789ef269f3b95aacc50d9bfdbe8360480d2f29b2006a3aaa82",
+            );
+
+            let p2pk_signed = vec![frozen_output(
+                8,
+                1,
+                Some(ecash::Witness::P2PK(ecash::P2PKWitness {
+                    signatures: vec![frozen_signature(9)],
+                })),
+            )];
+            assert_eq!(
+                outputs_digest(&p2pk_signed).as_hex().to_string(),
+                "21770abb32105494a0bb0d8f2df60284c0ad11c7115394631d430e9e59670217",
+            );
+
+            let p2pk_empty = vec![frozen_output(
+                8,
+                1,
+                Some(ecash::Witness::P2PK(ecash::P2PKWitness {
+                    signatures: vec![],
+                })),
+            )];
+            assert_eq!(
+                outputs_digest(&p2pk_empty).as_hex().to_string(),
+                "44474f4ab5bb7af3ada55ca2a87aae7b2c12ff2004dc7953e2d7f3a787200868",
+            );
+        }
+
+        /// The one case the migration does not preserve. `ecash::HTLCWitness.signatures`
+        /// is a flat `Vec`, so cashu's `None` and `Some([])` both arrive as `vec![]` and
+        /// borsh back out as `None`. Legacy `Some([])` wrote five bytes, legacy `None`
+        /// wrote one, and only the latter is reproducible now.
+        ///
+        /// A v1 redemption whose outputs carried an HTLC witness with an explicit empty
+        /// signature array therefore will not verify. Nothing in this crate can build
+        /// such an output -- every blinded-message factory sets `witness: None` -- so this
+        /// is pinned as a known divergence rather than fixed. Fixing it means restoring
+        /// `Option<Vec<Signature>>` on `ecash::HTLCWitness`, since the type as written
+        /// cannot hold the distinction at all.
+        #[test]
+        fn empty_htlc_signatures_do_not_survive_the_migration() {
+            let empty = vec![frozen_output(
+                8,
+                1,
+                Some(ecash::Witness::HTLC(ecash::HTLCWitness {
+                    preimage: String::from("0f1e2d3c"),
+                    signatures: vec![],
+                })),
+            )];
+            let digest = outputs_digest(&empty).as_hex().to_string();
+
+            // master's `Some([])`: lost.
+            assert_ne!(
+                digest, "c1a9d2e318dc0b6555d20513a5c4b6db01c17bf7343d2ca9ebab531230144c47",
+                "if this now matches, the Option was restored and the test above should assert it",
+            );
+            // master's `None`: what an empty vec collapses to.
+            assert_eq!(
+                digest,
+                "7bba40207eafc6fca8c3e2b03dbc9c9b6c9f056dc724fee988e9c88ad55c06b5",
+            );
+        }
+
         /// `alpha_id` was already a `secp::PublicKey` before the migration, so only
-        /// `fp_digest` could have moved this one, and `outputs` carries no key at all.
-        /// Confirmed against d2787ed the same way, and pinned so it stays put --
-        /// redemption signatures outlive an outage just as exchange ones do.
+        /// `fp_digest` and `outputs_digest` could move this one. Outputs are non-empty
+        /// deliberately: an empty slice borsh-encodes to four zero bytes under any output
+        /// type, so it would pin nothing about the encoding this digest depends on.
+        /// Vector taken from master (144201e).
         #[test]
         fn redemption_digest_is_frozen() {
-            let digest = redemption_digest(&frozen_key(1), &[5u8; 32], &[]);
+            let digest = redemption_digest(&frozen_key(1), &[5u8; 32], &frozen_outputs());
             assert_eq!(
                 digest.as_hex().to_string(),
-                "1d7ecc1ef72a0d4631295540617f2bc06bcd8b7c886a88cc917a3fc0cc76353a",
+                "62ea8989bfb45b57a7bbca4a010a737c3ef89d470aa3228fb3b0fbec0e6009c6",
             );
         }
     }
