@@ -26,6 +26,9 @@ pub struct OnchainMintQuoteRequest {
     pub blinded_messages: Vec<cashu::BlindedMessage>,
     #[schema(value_type = String)]
     pub wallet_key: cashu::PublicKey,
+    #[schema(value_type = Option<u64>)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<Amount>,
 }
 
 /// Onchain Mint quote response body
