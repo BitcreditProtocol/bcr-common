@@ -593,6 +593,7 @@ impl Client {
         blinds: Vec<cashu::BlindedMessage>,
         wallet_key: secp::PublicKey,
         mint_pk: secp::PublicKey,
+        amount: Option<bitcoin::Amount>,
     ) -> Result<wire_mint::OnchainMintQuoteResponse> {
         let url = self
             .base
@@ -601,6 +602,7 @@ impl Client {
         let msg = wire_mint::OnchainMintQuoteRequest {
             blinded_messages: blinds,
             wallet_key,
+            amount,
         };
         let response: wire_mint::OnchainMintQuoteResponse = self
             .cl
@@ -629,6 +631,7 @@ impl Client {
         let msg = wire_mint::OnchainMintQuoteRequest {
             blinded_messages: blinds,
             wallet_key,
+            amount: None,
         };
         let response: wire_mint::OnchainMintQuoteResponse = self
             .cl

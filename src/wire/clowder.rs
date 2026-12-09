@@ -256,6 +256,8 @@ pub struct VerifyMintPaymentRequest {
     pub quote_id: uuid::Uuid,
     pub keyset_id: cashu::Id,
     pub min_confirmations: u32,
+    #[schema(value_type = u64)]
+    pub payment_amount: bitcoin::Amount,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

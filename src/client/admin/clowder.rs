@@ -471,6 +471,7 @@ impl Client {
         quote_id: uuid::Uuid,
         keyset_id: Id,
         min_confirmations: u32,
+        payment_amount: bitcoin::Amount,
     ) -> Result<wire_clowder::VerifyMintPaymentResponse> {
         let url = self
             .base
@@ -480,6 +481,7 @@ impl Client {
             quote_id,
             keyset_id,
             min_confirmations,
+            payment_amount,
         };
         let response = self.cl.post(url, &req).await?;
         Ok(response)
