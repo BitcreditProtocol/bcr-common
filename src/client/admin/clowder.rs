@@ -53,6 +53,7 @@ pub mod admin_ep {
     pub const LOCAL_VERIFY_EBILL_PAYMENT: &str = "/admin/local/verify_ebill_payment";
     pub const LOCAL_VERIFY_PAYMENT: &str = "/admin/local/verify_payment";
     pub const LOCAL_VERIFY_RECLAIM: &str = "/admin/local/verify_reclaim";
+    pub const LOCAL_MINT_DEPOSITS: &str = "/admin/local/mint_deposits";
     pub const LOCAL_ONCHAIN_FEES_ESTIMATE: &str = "/admin/local/onchain_fees_estimate";
     pub const LOCAL_ONCHAIN_TX_ESTIMATE: &str = "/admin/local/onchain_tx_estimate";
     pub const LOCAL_RESERVES: &str = "/admin/local/reserves";
@@ -478,6 +479,29 @@ impl Client {
             .base
             .join(admin_ep::LOCAL_VERIFY_PAYMENT)
             .expect("local verify payment relative path");
+        let req = wire_clowder::VerifyMintPaymentRequest {
+            quote_id,
+            keyset_id,
+            min_confirmations,
+            payment_amount,
+            expiry,
+        };
+        let response = self.cl.post(url, &req).await?;
+        Ok(response)
+    }
+
+    pub async fn mint_deposits(
+        &self,
+        quote_id: uuid::Uuid,
+        keyset_id: Id,
+        min_confirmations: u32,
+        payment_amount: bitcoin::Amount,
+        expiry: u64,
+    ) -> Result<wire_clowder::MintDepositsResponse> {
+        let url = self
+            .base
+            .join(admin_ep::LOCAL_MINT_DEPOSITS)
+            .expect("local mint deposits relative path");
         let req = wire_clowder::VerifyMintPaymentRequest {
             quote_id,
             keyset_id,

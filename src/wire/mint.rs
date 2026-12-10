@@ -184,6 +184,48 @@ impl OnchainMintReclaimRequest {
     }
 }
 
+/// Onchain Mint deposit
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintDeposit {
+    #[schema(value_type = String)]
+    pub txid: bitcoin::Txid,
+    #[schema(value_type = u64)]
+    pub amount: Amount,
+    pub confirmations: u32,
+    pub counted: bool,
+}
+
+/// Onchain Mint quote state
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum OnchainMintQuoteState {
+    Open,
+    Minted,
+    Expired,
+}
+
+/// Onchain Mint quote status
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintQuoteStatusResponse {
+    pub state: OnchainMintQuoteState,
+    #[schema(value_type = u64)]
+    pub payment_amount: Amount,
+    pub expiry: u64,
+    pub deposits: Vec<OnchainMintDeposit>,
+    #[schema(value_type = u64)]
+    pub uncredited: Amount,
+}
+
+/// Onchain Mint config
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintConfigResponse {
+    #[schema(value_type = u64)]
+    pub min_mint_threshold: Amount,
+    pub mint_quote_expiry_seconds: u64,
+    pub min_confirmations: u32,
+    #[schema(value_type = u64)]
+    pub reclaim_fee: Amount,
+}
+
 /// Onchain Mint quote response with commitment signature
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct OnchainMintQuoteResponse {

@@ -258,6 +258,11 @@ pub struct VerifyMintPaymentRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MintDepositsResponse {
+    pub deposits: Vec<crate::wire::mint::OnchainMintDeposit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct VerifyMintReclaimRequest {
     #[schema(value_type = String)]
     pub quote_id: uuid::Uuid,
