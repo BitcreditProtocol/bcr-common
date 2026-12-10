@@ -50,6 +50,8 @@ pub mod web_ep {
     pub const MINTQUOTE_ONCHAIN_V2_EXT: &str = "/v2/treasury/mint/onchain/quote";
     pub const MINT_ONCHAIN_V1: &str = "/v1/mint/onchain";
     pub const MINT_ONCHAIN_V1_EXT: &str = "/v1/treasury/mint/onchain";
+    pub const MINT_ONCHAIN_RECLAIM_V1: &str = "/v1/mint/onchain/reclaim";
+    pub const MINT_ONCHAIN_RECLAIM_V1_EXT: &str = "/v1/treasury/mint/onchain/reclaim";
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -153,6 +153,37 @@ impl EbillMintRequest {
     }
 }
 
+/// Onchain Mint reclaim request
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintReclaimRequest {
+    /// Quote ID
+    #[schema(value_type = String)]
+    pub quote: uuid::Uuid,
+    /// Blinded messages to be signed
+    pub outputs: Vec<cashu::BlindedMessage>,
+    /// Signature
+    #[schema(value_type = String)]
+    pub signature: secp::schnorr::Signature,
+}
+impl OnchainMintReclaimRequest {
+    pub fn new(quote: uuid::Uuid, outputs: Vec<cashu::BlindedMessage>, kp: &secp::Keypair) -> Self {
+        let msg = EbillMintRequest::msg_to_sign(quote, &outputs);
+        let signature = secp::global::SECP256K1.sign_schnorr(&msg, kp);
+        Self {
+            quote,
+            outputs,
+            signature,
+        }
+    }
+
+    pub fn verify_signature(&self, pk: &secp::PublicKey) -> bool {
+        let msg = EbillMintRequest::msg_to_sign(self.quote, &self.outputs);
+        secp::global::SECP256K1
+            .verify_schnorr(&self.signature, &msg, &pk.x_only_public_key().0)
+            .is_ok()
+    }
+}
+
 /// Onchain Mint quote response with commitment signature
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct OnchainMintQuoteResponse {
@@ -258,6 +289,15 @@ mod tests {
         let deserialized: cashu::MintResponse =
             serde_json::from_slice(&bytes).expect("deserialize");
         assert_eq!(deserialized.signatures[0].c, response.signatures[0].c);
+    }
+
+    #[test]
+    fn onchain_mint_reclaim_signature_binds_the_quote() {
+        let kp = crate::core::generate_random_keypair();
+        let mut request = OnchainMintReclaimRequest::new(uuid::Uuid::new_v4(), vec![], &kp);
+        assert!(request.verify_signature(&kp.public_key()));
+        request.quote = uuid::Uuid::new_v4();
+        assert!(!request.verify_signature(&kp.public_key()));
     }
 
     #[test]
