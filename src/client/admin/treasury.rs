@@ -52,6 +52,10 @@ pub mod web_ep {
     pub const MINT_ONCHAIN_V1_EXT: &str = "/v1/treasury/mint/onchain";
     pub const MINT_ONCHAIN_RECLAIM_V1: &str = "/v1/mint/onchain/reclaim";
     pub const MINT_ONCHAIN_RECLAIM_V1_EXT: &str = "/v1/treasury/mint/onchain/reclaim";
+    pub const MINTQUOTE_ONCHAIN_STATUS_V1: &str = "/v1/mint/onchain/quote/{qid}";
+    pub const MINTQUOTE_ONCHAIN_STATUS_V1_EXT: &str = "/v1/treasury/mint/onchain/quote/{qid}";
+    pub const MINT_ONCHAIN_CONFIG_V1: &str = "/v1/mint/onchain/config";
+    pub const MINT_ONCHAIN_CONFIG_V1_EXT: &str = "/v1/treasury/mint/onchain/config";
 }
 
 #[cfg(not(target_arch = "wasm32"))]
