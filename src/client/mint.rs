@@ -715,6 +715,25 @@ impl Client {
         Ok(response.signatures)
     }
 
+    pub async fn onchain_mint_reclaim(
+        &self,
+        qid: Uuid,
+        blinds: Vec<cashu::BlindedMessage>,
+        wallet_key: &secp::Keypair,
+    ) -> Result<Vec<cashu::BlindSignature>> {
+        let url = self
+            .base
+            .join(treasury::web_ep::MINT_ONCHAIN_RECLAIM_V1_EXT)
+            .expect("onchain mint reclaim relative path");
+        let msg = wire_mint::OnchainMintReclaimRequest::new(qid, blinds, wallet_key);
+        let response: wire_mint::OnchainMintResponse = self
+            .cl
+            .post(url, &msg)
+            .await
+            .map_err(treasury::Error::from)?;
+        Ok(response.signatures)
+    }
+
     // -------------------------------------------------------------------------
     // Clowder service – public endpoints
     // -------------------------------------------------------------------------

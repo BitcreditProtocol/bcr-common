@@ -53,6 +53,7 @@ pub mod admin_ep {
     pub const LOCAL_VALIDATE_WALLET_LOCK: &str = "/admin/local/validate/wallet_lock";
     pub const LOCAL_VERIFY_EBILL_PAYMENT: &str = "/admin/local/verify_ebill_payment";
     pub const LOCAL_VERIFY_PAYMENT: &str = "/admin/local/verify_payment";
+    pub const LOCAL_VERIFY_RECLAIM: &str = "/admin/local/verify_reclaim";
     pub const LOCAL_ONCHAIN_FEES_ESTIMATE: &str = "/admin/local/onchain_fees_estimate";
     pub const LOCAL_ONCHAIN_TX_ESTIMATE: &str = "/admin/local/onchain_tx_estimate";
     pub const LOCAL_RESERVES: &str = "/admin/local/reserves";
@@ -472,6 +473,7 @@ impl Client {
         keyset_id: Id,
         min_confirmations: u32,
         payment_amount: bitcoin::Amount,
+        expiry: u64,
     ) -> Result<wire_clowder::VerifyMintPaymentResponse> {
         let url = self
             .base
@@ -482,6 +484,26 @@ impl Client {
             keyset_id,
             min_confirmations,
             payment_amount,
+            expiry,
+        };
+        let response = self.cl.post(url, &req).await?;
+        Ok(response)
+    }
+
+    pub async fn verify_mint_reclaim(
+        &self,
+        quote_id: uuid::Uuid,
+        keyset_id: Id,
+        min_confirmations: u32,
+    ) -> Result<wire_clowder::VerifyMintReclaimResponse> {
+        let url = self
+            .base
+            .join(admin_ep::LOCAL_VERIFY_RECLAIM)
+            .expect("local verify reclaim relative path");
+        let req = wire_clowder::VerifyMintReclaimRequest {
+            quote_id,
+            keyset_id,
+            min_confirmations,
         };
         let response = self.cl.post(url, &req).await?;
         Ok(response)
