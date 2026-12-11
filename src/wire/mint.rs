@@ -170,7 +170,7 @@ pub struct OnchainMintReclaimRequest {
 }
 impl OnchainMintReclaimRequest {
     pub fn new(quote: uuid::Uuid, outputs: Vec<cashu::BlindedMessage>, kp: &secp::Keypair) -> Self {
-        let msg = EbillMintRequest::msg_to_sign(quote, &outputs);
+        let msg = Self::msg_to_sign(quote, &outputs);
         let signature = secp::global::SECP256K1.sign_schnorr(&msg, kp);
         Self {
             quote,
@@ -178,9 +178,19 @@ impl OnchainMintReclaimRequest {
             signature,
         }
     }
+    fn msg_to_sign(qid: uuid::Uuid, outputs: &[cashu::BlindedMessage]) -> secp::Message {
+        let mut raw = qid.to_string().into_bytes();
+        for output in outputs {
+            raw.extend_from_slice(&output.amount.to_u64().to_be_bytes());
+            raw.extend_from_slice(&output.keyset_id.to_bytes());
+            raw.extend_from_slice(&output.blinded_secret.to_bytes());
+        }
+        let hash: Sha256Hash = Sha256Hash::hash(&raw);
+        secp::Message::from_digest(*hash.as_ref())
+    }
 
     pub fn verify_signature(&self, pk: &secp::PublicKey) -> bool {
-        let msg = EbillMintRequest::msg_to_sign(self.quote, &self.outputs);
+        let msg = Self::msg_to_sign(self.quote, &self.outputs);
         secp::global::SECP256K1
             .verify_schnorr(&self.signature, &msg, &pk.x_only_public_key().0)
             .is_ok()
@@ -337,10 +347,16 @@ mod tests {
     }
 
     #[test]
-    fn onchain_mint_reclaim_signature_binds_the_quote() {
+    fn onchain_mint_reclaim_signature_binds_the_quote_and_the_outputs() {
         let kp = crate::core::generate_random_keypair();
-        let mut request = OnchainMintReclaimRequest::new(uuid::Uuid::new_v4(), vec![], &kp);
+        let (kinfo, _) = core_tests::generate_random_ecash_keyset();
+        let blind = cashu::PublicKey::from(core::generate_random_keypair().public_key());
+        let output = cashu::BlindedMessage::new(cashu::Amount::from(8u64), kinfo.id.into(), blind);
+        let mut request = OnchainMintReclaimRequest::new(uuid::Uuid::new_v4(), vec![output], &kp);
         assert!(request.verify_signature(&kp.public_key()));
+        request.outputs[0].amount = cashu::Amount::from(16u64);
+        assert!(!request.verify_signature(&kp.public_key()));
+        request.outputs[0].amount = cashu::Amount::from(8u64);
         request.quote = uuid::Uuid::new_v4();
         assert!(!request.verify_signature(&kp.public_key()));
     }
