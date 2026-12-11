@@ -324,7 +324,15 @@ pub struct MintOnchainRequest {
     pub quote_id: uuid::Uuid,
     pub amount: cashu::Amount,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reclaim: Option<u64>,
+    pub reclaim: Option<MintOnchainReclaim>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MintOnchainReclaim {
+    pub amount: u64,
+    pub wallet_key: secp256k1::PublicKey,
+    pub outputs: Vec<cashu::BlindedMessage>,
+    pub signature: secp256k1::schnorr::Signature,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
