@@ -624,6 +624,7 @@ impl Client {
         blinds: Vec<cashu::BlindedMessage>,
         wallet_key: secp::PublicKey,
         mint_pk: secp::PublicKey,
+        amount: Option<bitcoin::Amount>,
     ) -> Result<wire_mint::OnchainMintQuoteResponse> {
         let url = self
             .base
@@ -632,6 +633,7 @@ impl Client {
         let msg = wire_mint::OnchainMintQuoteRequest {
             blinded_messages: blinds,
             wallet_key,
+            amount,
         };
         let response: wire_mint::OnchainMintQuoteResponse = self
             .cl
@@ -660,6 +662,7 @@ impl Client {
         let msg = wire_mint::OnchainMintQuoteRequest {
             blinded_messages: blinds,
             wallet_key,
+            amount: None,
         };
         let response: wire_mint::OnchainMintQuoteResponse = self
             .cl
@@ -736,6 +739,25 @@ impl Client {
             alpha_id: mint_id,
         };
         let response: cashu::MintResponse = self
+            .cl
+            .post(url, &msg)
+            .await
+            .map_err(treasury::Error::from)?;
+        Ok(response.signatures)
+    }
+
+    pub async fn onchain_mint_reclaim(
+        &self,
+        qid: Uuid,
+        blinds: Vec<cashu::BlindedMessage>,
+        wallet_key: &secp::Keypair,
+    ) -> Result<Vec<cashu::BlindSignature>> {
+        let url = self
+            .base
+            .join(treasury::web_ep::MINT_ONCHAIN_RECLAIM_V1_EXT)
+            .expect("onchain mint reclaim relative path");
+        let msg = wire_mint::OnchainMintReclaimRequest::new(qid, blinds, wallet_key);
+        let response: wire_mint::OnchainMintResponse = self
             .cl
             .post(url, &msg)
             .await

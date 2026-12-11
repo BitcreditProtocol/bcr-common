@@ -248,6 +248,7 @@ pub struct OnchainAddressResponse {
 pub struct VerifyMintPaymentResponse {
     #[schema(value_type = u64)]
     pub amount: bitcoin::Amount,
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -256,6 +257,28 @@ pub struct VerifyMintPaymentRequest {
     pub quote_id: uuid::Uuid,
     pub keyset_id: cashu::Id,
     pub min_confirmations: u32,
+    #[schema(value_type = u64)]
+    pub payment_amount: bitcoin::Amount,
+    pub expiry: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MintDepositsResponse {
+    pub deposits: Vec<crate::wire::mint::OnchainMintDeposit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct VerifyMintReclaimRequest {
+    #[schema(value_type = String)]
+    pub quote_id: uuid::Uuid,
+    pub keyset_id: cashu::Id,
+    pub min_confirmations: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct VerifyMintReclaimResponse {
+    #[schema(value_type = u64)]
+    pub uncredited: bitcoin::Amount,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -306,6 +329,16 @@ pub struct MintOnchainRequest {
     pub keyset_id: cashu::Id,
     pub quote_id: uuid::Uuid,
     pub amount: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reclaim: Option<Box<MintOnchainReclaim>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MintOnchainReclaim {
+    pub amount: u64,
+    pub wallet_key: secp::PublicKey,
+    pub outputs: Vec<cashu::BlindedMessage>,
+    pub signature: secp::schnorr::Signature,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
