@@ -1,6 +1,10 @@
 // ----- standard library imports
 use std::cmp::Reverse;
 // ----- extra library imports
+use bitcoin::{
+    hashes::{Hash, sha256::Hash as Sha256Hash},
+    secp256k1 as secp,
+};
 // ----- local imports
 
 // ----- end imports
@@ -16,6 +20,13 @@ pub fn issued<T>(committed: &[T], amount: impl Fn(&T) -> u64, received: u64) -> 
     });
     order.sort_unstable();
     order.into_iter().map(|i| &committed[i]).collect()
+}
+
+pub fn quote_id(wallet_key: &secp::PublicKey) -> uuid::Uuid {
+    let digest = Sha256Hash::hash(&wallet_key.serialize());
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&digest.as_byte_array()[..16]);
+    uuid::Uuid::from_bytes(id)
 }
 
 #[cfg(test)]
@@ -44,5 +55,13 @@ mod tests {
         assert_eq!(issued(&committed, |a| *a, 12), [&2, &8, &2]);
         assert_eq!(issued(&committed, |a| *a, 10), [&2, &8]);
         assert!(issued(&committed, |a| *a, 0).is_empty());
+    }
+
+    #[test]
+    fn quote_id_commits_to_the_wallet_key() {
+        let key = crate::core::generate_random_keypair().public_key();
+        let other = crate::core::generate_random_keypair().public_key();
+        assert_eq!(quote_id(&key), quote_id(&key));
+        assert_ne!(quote_id(&key), quote_id(&other));
     }
 }
