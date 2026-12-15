@@ -4,7 +4,10 @@ use bitcoin::secp256k1;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 // ----- local imports
-use crate::{core::BillId, ecash};
+use crate::{
+    core::{BillId, amount},
+    ecash,
+};
 
 // ----- end imports
 
@@ -43,7 +46,7 @@ pub struct RequestToPayFromEBillRequest {
     #[schema(value_type = String)]
     pub ebill_id: BillId,
     #[schema(value_type = u64)]
-    pub amount: bitcoin::Amount,
+    pub amount: amount::RatedAmount,
     #[serde(with = "time::serde::rfc3339")]
     pub deadline: time::OffsetDateTime,
 }

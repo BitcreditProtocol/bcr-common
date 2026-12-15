@@ -82,11 +82,20 @@ pub struct ExchangeRate {
     pub quote: ecash::CurrencyUnit,
 }
 
-pub fn btc_sat() -> ExchangeRate {
-    let rate = Decimal::new(100_000_000, 0);
-    let base = ecash::CurrencyUnit::new("btc").expect("unit");
-    let quote = ecash::CurrencyUnit::new("sat").expect("unit");
-    ExchangeRate { rate, base, quote }
+impl ExchangeRate {
+    pub fn btc_sat() -> Self {
+        let rate = Decimal::new(100_000_000, 0);
+        let base = ecash::CurrencyUnit::new("btc").expect("unit");
+        let quote = ecash::CurrencyUnit::new("sat").expect("unit");
+        ExchangeRate { rate, base, quote }
+    }
+    pub fn identity(unit: ecash::CurrencyUnit) -> Self {
+        ExchangeRate {
+            rate: Decimal::ONE,
+            base: unit,
+            quote: unit,
+        }
+    }
 }
 
 /// An [`Amount`] paired with the rate it can be converted with. Its unit is one of the
@@ -423,7 +432,7 @@ mod tests {
         assert_eq!(one_btc.to_decimal().expect("decimal"), Decimal::ONE);
 
         let sats = one_btc
-            .to_rate(btc_sat())
+            .to_rate(ExchangeRate::btc_sat())
             .expect("rated")
             .convert(RoundingStrategy::MidpointAwayFromZero)
             .expect("converted");
@@ -435,7 +444,7 @@ mod tests {
 
         // the smallest representable btc amount is exactly one satoshi
         let dust = amount(1, "btc")
-            .to_rate(btc_sat())
+            .to_rate(ExchangeRate::btc_sat())
             .expect("rated")
             .convert(RoundingStrategy::MidpointAwayFromZero)
             .expect("converted");
@@ -443,14 +452,14 @@ mod tests {
 
         // half a bitcoin, and the way back from satoshis
         let half = amount(50_000_000, "btc")
-            .to_rate(btc_sat())
+            .to_rate(ExchangeRate::btc_sat())
             .expect("rated")
             .convert(RoundingStrategy::MidpointAwayFromZero)
             .expect("converted");
         assert_eq!(half, amount(50_000_000, "sat"));
 
         let back = sats
-            .to_rate(btc_sat())
+            .to_rate(ExchangeRate::btc_sat())
             .expect("rated")
             .convert(RoundingStrategy::MidpointAwayFromZero)
             .expect("converted");
