@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     cashu,
     client::admin::jsonrpc,
-    core::BillId,
+    core::{BillId, amount},
     ecash,
     wire::{exchange as wire_exchange, keys as wire_keys, treasury as wire_treasury},
 };
@@ -135,7 +135,7 @@ impl Client {
     pub async fn request_to_pay_ebill(
         &self,
         ebill_id: BillId,
-        amount: bitcoin::Amount,
+        amount: amount::RatedAmount,
         deadline: time::OffsetDateTime,
     ) -> Result<wire_treasury::RequestToPayFromEBillResponse> {
         let request = wire_treasury::RequestToPayFromEBillRequest {

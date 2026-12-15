@@ -84,6 +84,7 @@ impl Client {
             bill_drawer_id,
             bill_payer_id,
             bill_holder_id,
+            bill_currency_unit,
             sort,
         } = params;
         if let Some(date) = bill_maturity_date_from {
@@ -109,6 +110,9 @@ impl Client {
         }
         if let Some(bill_holder_id) = bill_holder_id {
             queries.push(("bill_holder_id", bill_holder_id.to_string()));
+        }
+        if let Some(bill_currency_unit) = bill_currency_unit {
+            queries.push(("bill_currency_unit", bill_currency_unit.to_string()));
         }
         if let Some(sort) = sort {
             queries.push(("sort", sort.to_string()));
