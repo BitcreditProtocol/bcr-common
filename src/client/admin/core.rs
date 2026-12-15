@@ -131,10 +131,6 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn currency_unit() -> ecash::CurrencyUnit {
-        ecash::DEFAULT_CURRENCY_UNIT
-    }
-
     pub fn new(base: reqwest::Url) -> Self {
         Self {
             cl: jsonrpc::Client::new(),
@@ -154,6 +150,7 @@ impl Client {
     pub async fn new_keyset(
         &self,
         expiration: Option<time::Date>,
+        unit: ecash::CurrencyUnit,
         fees_ppk: u64,
     ) -> Result<ecash::KeySetInfo> {
         let url = self
@@ -161,7 +158,7 @@ impl Client {
             .join(admin_ep::NEW_KEYSET)
             .expect("new keys relative path");
         let request = wire_keys::NewKeysetRequest {
-            unit: ecash::DEFAULT_CURRENCY_UNIT,
+            unit,
             expiration,
             fees_ppk,
         };
@@ -172,8 +169,8 @@ impl Client {
     pub async fn get_or_create_keyset_with_expiration(
         &self,
         expiration: time::Date,
+        unit: ecash::CurrencyUnit,
     ) -> Result<ecash::KeySetInfo> {
-        let unit = Self::currency_unit();
         let filters = wire_keys::KeysetInfoFilters {
             unit: Some(unit),
             min_expiration: Some(expiration.saturating_sub(time::Duration::days(1))),
@@ -188,7 +185,7 @@ impl Client {
                 return Ok(kinfo);
             }
         }
-        let kinfo = self.new_keyset(Some(expiration), 0).await?;
+        let kinfo = self.new_keyset(Some(expiration), unit, 0).await?;
         Ok(kinfo)
     }
 
