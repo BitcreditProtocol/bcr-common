@@ -79,6 +79,11 @@ pub struct MeltQuoteOnchainResponseBody {
         deserialize_with = "deserialize_btc_amount"
     )]
     pub melt_fee: Amount,
+    #[borsh(
+        serialize_with = "serialize_btc_amount",
+        deserialize_with = "deserialize_btc_amount"
+    )]
+    pub credit_fee: Amount,
     /// Unix timestamp when the commitment expires
     pub expiry: u64,
     #[borsh(
@@ -187,6 +192,8 @@ pub struct MeltOnchainEstimateResponse {
 pub struct MeltOnchainConfigResponse {
     /// the melt fee rate in parts per thousand
     pub melt_fee_ppk: u64,
+    #[serde(default)]
+    pub credit_exchange_fee_ppk: u64,
 }
 
 #[cfg(test)]
@@ -376,10 +383,10 @@ mod tests {
         "6262626262626262626262626262626262626262626262626262626262626262",
         "62626262626262626262622c00000062637274317177353038643671656a7874",
         "646734793572337a6172766172793063357877376b796774303830d007000000",
-        "000000fa00000000000000140000000000000000f15365000000004200000030",
-        "3237396265363637656639646362626163353561303632393563653837306230",
-        "3730323962666364623264636532386439353966323831356231366638313739",
-        "38",
+        "000000fa000000000000001400000000000000050000000000000000f1536500",
+        "0000004200000030323739626536363765663964636262616335356130363239",
+        "3563653837306230373032396266636462326463653238643935396632383135",
+        "623136663831373938",
     );
 
     #[test]
@@ -414,6 +421,7 @@ mod tests {
             amount: Amount::from_sat(2000),
             network_fee: Amount::from_sat(250),
             melt_fee: Amount::from_sat(20),
+            credit_fee: Amount::from_sat(5),
             expiry: 1_700_000_000,
             wallet_key: fixed_wallet_key(),
         };
@@ -457,6 +465,7 @@ mod tests {
             amount: Amount::from_sat(2000),
             network_fee: Amount::from_sat(250),
             melt_fee: Amount::from_sat(20),
+            credit_fee: Amount::from_sat(5),
             expiry: 1_700_000_000,
             wallet_key: sample_wallet_key(),
         };
@@ -512,7 +521,10 @@ mod tests {
 
     #[test]
     fn melt_onchain_config_json_roundtrip() {
-        let response = MeltOnchainConfigResponse { melt_fee_ppk: 10 };
+        let response = MeltOnchainConfigResponse {
+            melt_fee_ppk: 10,
+            credit_exchange_fee_ppk: 0,
+        };
         let json = serde_json::to_string(&response).expect("serialize");
         let back: MeltOnchainConfigResponse = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.melt_fee_ppk, response.melt_fee_ppk);

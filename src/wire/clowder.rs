@@ -513,6 +513,16 @@ pub struct MeltOnchainRequest {
     /// optional to keep ledger entries byte-identical under CBOR re-serialization
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_fee: Option<bitcoin::Amount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credit_stored: Vec<cashu::BlindSignature>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exchange: Vec<cashu::BlindSignature>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exchange_proofs: Vec<cashu::Proof>,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -528,6 +538,8 @@ pub struct MeltQuoteOnchainRequest {
     pub inputs: AttestedFingerprints,
     pub address: bitcoin::Address<bitcoin::address::NetworkUnchecked>,
     pub admin_fees: cashu::Amount,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub credit_fee: u64,
     pub network_fees: bitcoin::Amount,
     pub expiry: u64,
     pub wallet_key: cashu::PublicKey,
@@ -830,6 +842,9 @@ mod tests {
             fees: vec![],
             commitment,
             network_fee: None,
+            credit_stored: vec![],
+            exchange: vec![],
+            exchange_proofs: vec![],
         };
 
         let mut legacy_bytes = Vec::new();
