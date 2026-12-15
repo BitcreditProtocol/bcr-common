@@ -24,6 +24,17 @@ pub fn is_matured(final_expiry: Option<u64>, now: u64) -> bool {
     !matches!(final_expiry, Some(e) if e >= utc_start_of_day(now))
 }
 
+pub fn credit_total(inputs: impl IntoIterator<Item = (Option<u64>, u64)>, now: u64) -> Option<u64> {
+    inputs
+        .into_iter()
+        .filter(|(final_expiry, _)| !is_matured(*final_expiry, now))
+        .try_fold(0u64, |acc, (_, amount)| acc.checked_add(amount))
+}
+
+pub fn credit_fee(credit: u64, ppk: u64) -> Option<u64> {
+    credit.checked_mul(ppk).map(|fee| fee.div_ceil(1000))
+}
+
 /// Returns the active keyset of the requested maturity (matured = debit-like): no expiry first,
 /// then the earliest expiry.
 pub fn active_keyset(
@@ -98,6 +109,31 @@ mod tests {
             credit_expires_at(maturity.next_day().unwrap()),
             expiry + SECS_PER_DAY
         );
+    }
+
+    #[test]
+    fn credit_total_counts_only_unmatured_keysets() {
+        let now = SECS_PER_DAY * 19_500 + 3600;
+        let inputs = [
+            (None, 8),
+            (Some(now - SECS_PER_DAY), 4),
+            (Some(utc_start_of_day(now)), 2),
+            (Some(now + SECS_PER_DAY), 1),
+        ];
+        assert_eq!(credit_total(inputs, now), Some(3));
+        assert_eq!(
+            credit_total([(Some(now), u64::MAX), (Some(now), 1)], now),
+            None
+        );
+    }
+
+    #[test]
+    fn credit_fee_rounds_up_at_the_edges() {
+        assert_eq!(credit_fee(0, 10), Some(0));
+        assert_eq!(credit_fee(1000, 0), Some(0));
+        assert_eq!(credit_fee(100, 10), Some(1));
+        assert_eq!(credit_fee(101, 10), Some(2));
+        assert_eq!(credit_fee(u64::MAX, 2), None);
     }
 
     #[test]
