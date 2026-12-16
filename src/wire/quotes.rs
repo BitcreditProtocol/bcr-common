@@ -7,6 +7,7 @@ use utoipa::{IntoParams, ToSchema};
 // ----- local imports
 use crate::{
     core::{BillId, NodeId, amount},
+    ecash,
     wire::{
         bill::{BillIdentParticipant, BillParticipant},
         borsh::{
@@ -232,6 +233,8 @@ pub struct ListParam {
     pub bill_payer_id: Option<NodeId>,
     #[param(value_type = Option<String>)]
     pub bill_holder_id: Option<NodeId>,
+    #[param(value_type = Option<String>)]
+    pub bill_currency_unit: Option<ecash::CurrencyUnit>,
     pub sort: Option<ListSort>,
 }
 
