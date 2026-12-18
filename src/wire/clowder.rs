@@ -954,7 +954,7 @@ mod tests {
 
         // A Beta reading the entry off the chain can judge the issuance itself.
         // `verify` sums `cashu::BlindedMessage` outputs, so it stays on cashu's amount type
-        let amount = cashu::Amount::from(3_u64);
+        let amount = 3_u64;
         back.redemption
             .verify(&alpha, &wallet.public_key(), amount)
             .expect("entry carries its own proof");

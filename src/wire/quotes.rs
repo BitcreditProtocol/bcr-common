@@ -173,7 +173,8 @@ pub enum StatusReply {
         tstamp: time::OffsetDateTime,
     },
     Offered {
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         #[serde(with = "time::serde::rfc3339")]
         expiration_date: time::OffsetDateTime,
         discounted: u64,
@@ -187,7 +188,8 @@ pub enum StatusReply {
         discounted: u64,
     },
     Accepted {
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         discounted: u64,
         #[schema(value_type = String)]
         #[serde(with = "secp_compat")]
@@ -199,7 +201,8 @@ pub enum StatusReply {
         discounted: u64,
     },
     MintingEnabled {
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         discounted: u64,
         #[schema(value_type = String)]
         #[serde(with = "secp_compat")]
@@ -207,7 +210,8 @@ pub enum StatusReply {
         minted_amount: u64,
     },
     FailedEbillValidation {
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         discounted: u64,
         #[schema(value_type = String)]
         #[serde(with = "secp_compat")]
@@ -293,7 +297,8 @@ pub enum InfoReply {
         bill: BillInfo,
         #[serde(with = "time::serde::rfc3339")]
         ttl: time::OffsetDateTime,
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         discounted: u64,
     },
     OfferExpired {
@@ -312,7 +317,8 @@ pub enum InfoReply {
     Accepted {
         id: uuid::Uuid,
         bill: BillInfo,
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         discounted: u64,
     },
     Rejected {
@@ -325,14 +331,16 @@ pub enum InfoReply {
     MintingEnabled {
         id: uuid::Uuid,
         bill: BillInfo,
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         discounted: u64,
         fee: u64,
     },
     FailedEbillValidation {
         id: uuid::Uuid,
         bill: BillInfo,
-        keyset_id: cashu::Id,
+        #[schema(value_type = String)]
+        keyset_id: ecash::Id,
         discounted: u64,
     },
 }
@@ -636,8 +644,8 @@ mod tests {
             minting_pubkey: cashu::PublicKey,
         }
 
-        fn keyset_id() -> cashu::Id {
-            cashu::Id::from_bytes(&[0, 173, 38, 140, 77, 31, 88, 38]).expect("id")
+        fn keyset_id() -> ecash::Id {
+            ecash::Id::from_bytes(&[0, 173, 38, 140, 77, 31, 88, 38]).expect("id")
         }
 
         fn key() -> secp::PublicKey {
@@ -660,7 +668,7 @@ mod tests {
                     wallet_pubkey,
                 },
                 &StatusReplyV1::Offered {
-                    keyset_id: keyset_id(),
+                    keyset_id: keyset_id().into(),
                     expiration_date,
                     discounted: 1200,
                     wallet_pubkey: as_cashu(&wallet_pubkey),
@@ -678,7 +686,7 @@ mod tests {
                     wallet_pubkey,
                 },
                 &StatusReplyV1::Accepted {
-                    keyset_id: keyset_id(),
+                    keyset_id: keyset_id().into(),
                     discounted: 1200,
                     wallet_pubkey: as_cashu(&wallet_pubkey),
                 },
@@ -696,7 +704,7 @@ mod tests {
                     minted_amount: 1000,
                 },
                 &StatusReplyV1::MintingEnabled {
-                    keyset_id: keyset_id(),
+                    keyset_id: keyset_id().into(),
                     discounted: 1200,
                     wallet_pubkey: as_cashu(&wallet_pubkey),
                     minted_amount: 1000,
@@ -714,7 +722,7 @@ mod tests {
                     wallet_pubkey,
                 },
                 &StatusReplyV1::FailedEbillValidation {
-                    keyset_id: keyset_id(),
+                    keyset_id: keyset_id().into(),
                     discounted: 1200,
                     wallet_pubkey: as_cashu(&wallet_pubkey),
                 },
