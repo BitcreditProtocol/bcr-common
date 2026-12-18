@@ -746,7 +746,7 @@ pub mod test_utils {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ToSchema)]
 pub struct CurrencyUnit([char; 4]);
 pub const DEFAULT_CURRENCY_UNIT: CurrencyUnit = CurrencyUnit(['s', 'a', 't', '\0']);
 impl CurrencyUnit {
