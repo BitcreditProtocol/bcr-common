@@ -779,6 +779,16 @@ impl CurrencyUnit {
         }
     }
 
+    pub fn sat() -> Self {
+        Self(['s', 'a', 't', '\0'])
+    }
+    pub fn usd() -> Self {
+        Self(['u', 's', 'd', '\0'])
+    }
+    pub fn btc() -> Self {
+        Self(['b', 't', 'c', '\0'])
+    }
+
     /// Decimal digits between this currency's natural unit and the integer a
     /// [`crate::core::amount::Amount`] stores, so that `natural = amount / 10^decimals`: a
     /// `usd` amount counts hundredths of a dollar, a `sat` amount whole satoshis, a `btc`
