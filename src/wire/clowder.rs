@@ -412,6 +412,18 @@ pub struct BurnRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BurnResponse {}
 
+/// The treasury releases the credit it holds, once the bill behind its keyset has paid.
+/// Issues nothing, so supply falls by the amount of the proofs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BurnHeldCreditRequest {
+    pub proofs: Vec<cashu::Proof>,
+    /// Hash of the earlier `BillPayment` entry for the bill behind the keyset.
+    pub bill_payment: Sha256Hash,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BurnHeldCreditResponse {}
+
 ///--------------------------- Offline Redeem (Alpha issues against a spend entry)
 /// Carries the wallet's claim verbatim, so any Beta can judge the issuance from the
 /// spend entry already on the chain.
@@ -515,8 +527,20 @@ pub struct MeltOnchainRequest {
     pub network_fee: Option<bitcoin::Amount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credit_stored: Vec<cashu::BlindSignature>,
+    /// One per `credit_stored` signature, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credit_held: Vec<HeldCredit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exchange_proofs: Vec<cashu::Proof>,
+}
+
+/// What the treasury holds behind a `credit_stored` signature: `Y = hash_to_curve(x)`, the
+/// unblinded signature and the blinding factor. Spending the proof needs the secret `x`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldCredit {
+    pub y: cashu::PublicKey,
+    pub c: cashu::PublicKey,
+    pub r: cashu::SecretKey,
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -841,6 +865,7 @@ mod tests {
             commitment,
             network_fee: None,
             credit_stored: vec![],
+            credit_held: vec![],
             exchange_proofs: vec![],
         };
 
