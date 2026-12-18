@@ -10,7 +10,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use cashu::{nut10 as cdk10, nut11 as cdk11, nut12 as cdk12, nut14 as cdk14};
 use thiserror::Error;
 // ----- local imports
-use crate::ecash;
+use crate::{ecash, wire::clowder::HeldCredit};
 
 // ----- end imports
 
@@ -372,6 +372,66 @@ pub fn verify_fingerprint_dleq(
     Ok(())
 }
 
+/// The blind signature behind an unblinded `proof` that carries its DLEQ and `r`: `C_ = C + r*K`,
+/// returned only if its DLEQ verifies against `B' = Y + r*G`.
+pub fn blinded_sig_of_proof(
+    keyset: &ecash::KeySet,
+    proof: &cashu::Proof,
+) -> ECashSignatureResult<cashu::BlindSignature> {
+    if proof.keyset_id != cashu::Id::from(keyset.id) {
+        return Err(ECashSignatureError::MismatchedKid(
+            keyset.id.into(),
+            proof.keyset_id,
+        ));
+    }
+    let Some(mint_pub) = keyset.keys.get(&proof.amount.to_u64()) else {
+        return Err(ECashSignatureError::NoKeyForAmount(proof.amount));
+    };
+    let mint_pub = ecash::public_key_secp2cashu(mint_pub);
+    let dleq = proof
+        .dleq
+        .as_ref()
+        .ok_or(ECashSignatureError::Cdk12(cdk12::Error::MissingDleqProof))?;
+    let y = cashu::dhke::hash_to_curve(proof.secret.as_bytes())?;
+    let blinded_message: cashu::PublicKey = (*y).combine(&dleq.r.public_key())?.into();
+    let signature = cashu::BlindSignature {
+        amount: proof.amount,
+        keyset_id: proof.keyset_id,
+        c: recompute_blinded_sig(&proof.c, &dleq.r, &mint_pub)?,
+        dleq: Some(cdk12::BlindSignatureDleq {
+            e: dleq.e.clone(),
+            s: dleq.s.clone(),
+        }),
+    };
+    signature.verify_dleq(mint_pub, blinded_message)?;
+    Ok(signature)
+}
+
+/// Checks a [`HeldCredit`] against its `credit_stored` signature: `C_ = C + r*K` and `B' = Y + r*G`
+/// must reproduce the signature and its DLEQ.
+pub fn verify_held_credit(
+    keyset: &ecash::KeySet,
+    signature: &cashu::BlindSignature,
+    held: &HeldCredit,
+) -> ECashSignatureResult<()> {
+    if signature.keyset_id != cashu::Id::from(keyset.id) {
+        return Err(ECashSignatureError::MismatchedKid(
+            keyset.id.into(),
+            signature.keyset_id,
+        ));
+    }
+    let Some(mint_pub) = keyset.keys.get(&signature.amount.to_u64()) else {
+        return Err(ECashSignatureError::NoKeyForAmount(signature.amount));
+    };
+    let mint_pub = ecash::public_key_secp2cashu(mint_pub);
+    if recompute_blinded_sig(&held.c, &held.r, &mint_pub)? != signature.c {
+        return Err(ECashSignatureError::Invalid);
+    }
+    let blinded_message: cashu::PublicKey = (*held.y).combine(&held.r.public_key())?.into();
+    signature.verify_dleq(mint_pub, blinded_message)?;
+    Ok(())
+}
+
 pub fn proofs_to_map(
     proofs: impl IntoIterator<Item = cashu::Proof>,
 ) -> HashMap<cashu::Id, Vec<cashu::Proof>> {
@@ -469,6 +529,91 @@ mod tests {
             c: *c,
         };
         (fp, cashu::ProofDleq::new(dleq.e, dleq.s, r))
+    }
+
+    #[test]
+    fn test_blinded_sig_of_proof_round_trips_the_issued_signature() {
+        use crate::core::test_utils::generate_random_ecash_keyset;
+
+        let (_, mint_keyset) = generate_random_ecash_keyset();
+        let keyset = crate::core::keys::to_keyset(&mint_keyset, None);
+        let amount = cashu::Amount::from(8u64);
+        let pk = ecash::public_key_secp2cashu(
+            &mint_keyset
+                .keys
+                .get(&amount.to_u64())
+                .expect("key")
+                .public_key(secp::global::SECP256K1),
+        );
+        let secret = cashu::secret::Secret::new(rand::random::<u64>().to_string());
+        let (b_, r) = cashu::dhke::blind_message(secret.as_bytes(), None).expect("blind_message");
+        let blinded = cashu::BlindedMessage::new(amount, mint_keyset.id.into(), b_);
+        let issued = sign_ecash(&mint_keyset, &blinded).expect("sign_ecash");
+        let c = cashu::dhke::unblind_message(&issued.c, &r, &pk).expect("unblind_message");
+        let mut proof = cashu::Proof::new(amount, mint_keyset.id.into(), secret, c);
+        let dleq = issued.dleq.clone().expect("dleq");
+        proof.dleq = Some(cashu::ProofDleq::new(dleq.e, dleq.s, r));
+
+        assert_eq!(
+            blinded_sig_of_proof(&keyset, &proof).expect("rebuilt"),
+            issued
+        );
+
+        let mut no_dleq = proof.clone();
+        no_dleq.dleq = None;
+        assert!(blinded_sig_of_proof(&keyset, &no_dleq).is_err());
+        let mut inflated = proof.clone();
+        inflated.amount = cashu::Amount::from(16u64);
+        assert!(blinded_sig_of_proof(&keyset, &inflated).is_err());
+        let mut forged = proof;
+        forged.c = secp::Keypair::new_global(&mut rand::thread_rng())
+            .public_key()
+            .into();
+        assert!(blinded_sig_of_proof(&keyset, &forged).is_err());
+    }
+
+    #[test]
+    fn test_verify_held_credit_binds_the_signature() {
+        use crate::core::test_utils::generate_random_ecash_keyset;
+
+        let (_, mint_keyset) = generate_random_ecash_keyset();
+        let keyset = crate::core::keys::to_keyset(&mint_keyset, None);
+        let amount = cashu::Amount::from(8u64);
+        let pk = ecash::public_key_secp2cashu(
+            &mint_keyset
+                .keys
+                .get(&amount.to_u64())
+                .expect("key")
+                .public_key(secp::global::SECP256K1),
+        );
+        let secret = cashu::secret::Secret::new(rand::random::<u64>().to_string());
+        let (b_, r) = cashu::dhke::blind_message(secret.as_bytes(), None).expect("blind_message");
+        let blinded = cashu::BlindedMessage::new(amount, mint_keyset.id.into(), b_);
+        let issued = sign_ecash(&mint_keyset, &blinded).expect("sign_ecash");
+        let held = HeldCredit {
+            y: cashu::dhke::hash_to_curve(secret.as_bytes()).expect("hash_to_curve"),
+            c: cashu::dhke::unblind_message(&issued.c, &r, &pk).expect("unblind_message"),
+            r,
+        };
+        verify_held_credit(&keyset, &issued, &held).expect("matches");
+
+        let other_r = cashu::SecretKey::generate();
+        let wrong_r = HeldCredit {
+            r: other_r,
+            ..held.clone()
+        };
+        assert!(verify_held_credit(&keyset, &issued, &wrong_r).is_err());
+        let wrong_y = HeldCredit {
+            y: cashu::dhke::hash_to_curve(b"another secret").expect("hash_to_curve"),
+            ..held.clone()
+        };
+        assert!(verify_held_credit(&keyset, &issued, &wrong_y).is_err());
+        let mut no_dleq = issued.clone();
+        no_dleq.dleq = None;
+        assert!(verify_held_credit(&keyset, &no_dleq, &held).is_err());
+        let mut other_amount = issued;
+        other_amount.amount = cashu::Amount::from(16u64);
+        assert!(verify_held_credit(&keyset, &other_amount, &held).is_err());
     }
 
     #[test]

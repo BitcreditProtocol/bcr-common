@@ -419,6 +419,18 @@ pub struct BurnRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BurnResponse {}
 
+/// The treasury releases the credit it holds, once the bill behind its keyset has paid.
+/// Issues nothing, so supply falls by the amount of the proofs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BurnHeldCreditRequest {
+    pub proofs: Vec<cashu::Proof>,
+    /// Hash of the earlier `BillPayment` entry for the bill behind the keyset.
+    pub bill_payment: Sha256Hash,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BurnHeldCreditResponse {}
+
 ///--------------------------- Offline Redeem (Alpha issues against a spend entry)
 /// Carries the wallet's claim verbatim, so any Beta can judge the issuance from the
 /// spend entry already on the chain.
@@ -520,6 +532,26 @@ pub struct MeltOnchainRequest {
     /// optional to keep ledger entries byte-identical under CBOR re-serialization
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_fee: Option<bitcoin::Amount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credit_stored: Vec<cashu::BlindSignature>,
+    /// One per `credit_stored` signature, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credit_held: Vec<HeldCredit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exchange_proofs: Vec<cashu::Proof>,
+}
+
+/// What the treasury holds behind a `credit_stored` signature: `Y = hash_to_curve(x)`, the
+/// unblinded signature and the blinding factor. Spending the proof needs the secret `x`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldCredit {
+    pub y: cashu::PublicKey,
+    pub c: cashu::PublicKey,
+    pub r: cashu::SecretKey,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,6 +567,8 @@ pub struct MeltQuoteOnchainRequest {
     pub inputs: AttestedFingerprints,
     pub address: bitcoin::Address<bitcoin::address::NetworkUnchecked>,
     pub admin_fees: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub credit_fee: u64,
     pub network_fees: bitcoin::Amount,
     pub expiry: u64,
     #[serde(with = "secp_compat")]
@@ -840,6 +874,9 @@ mod tests {
             fees: vec![],
             commitment,
             network_fee: None,
+            credit_stored: vec![],
+            credit_held: vec![],
+            exchange_proofs: vec![],
         };
 
         let mut legacy_bytes = Vec::new();
@@ -861,6 +898,75 @@ mod tests {
         };
         let back = cbor_roundtrip(&with_fee);
         assert_eq!(back.network_fee, Some(bitcoin::Amount::from_sat(250)));
+    }
+
+    #[test]
+    fn melt_onchain_credit_exchange_fields_roundtrip() {
+        let (_, keyset) = crate::core::test_utils::generate_random_ecash_keyset();
+        let proofs = crate::core::test_utils::generate_random_ecash_proofs(
+            &keyset,
+            &[cashu::Amount::from(4u64), cashu::Amount::from(8u64)],
+        );
+        let keypair = secp::Keypair::new_global(&mut rand::thread_rng());
+        let commitment =
+            secp::global::SECP256K1.sign_schnorr(&secp::Message::from_digest([7u8; 32]), &keypair);
+        let request = MeltOnchainRequest {
+            quote: uuid::Uuid::from_u128(42),
+            address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+                .parse()
+                .expect("valid address"),
+            amount: bitcoin::Amount::from_sat(2000),
+            inputs: vec![],
+            fees: vec![],
+            commitment,
+            network_fee: None,
+            credit_stored: vec![],
+            credit_held: vec![],
+            exchange_proofs: proofs.clone(),
+        };
+        let back = cbor_roundtrip(&request);
+        assert_eq!(back.exchange_proofs, proofs);
+        assert!(back.credit_stored.is_empty() && back.credit_held.is_empty());
+    }
+
+    #[test]
+    fn melt_onchain_credit_held_and_burn_held_credit_roundtrip() {
+        let (_, keyset) = crate::core::test_utils::generate_random_ecash_keyset();
+        let proofs = crate::core::test_utils::generate_random_ecash_proofs(
+            &keyset,
+            &[cashu::Amount::from(4u64)],
+        );
+        let held = vec![HeldCredit {
+            y: proofs[0].y().expect("y"),
+            c: proofs[0].c,
+            r: cashu::SecretKey::generate(),
+        }];
+        let keypair = secp::Keypair::new_global(&mut rand::thread_rng());
+        let commitment =
+            secp::global::SECP256K1.sign_schnorr(&secp::Message::from_digest([7u8; 32]), &keypair);
+        let request = MeltOnchainRequest {
+            quote: uuid::Uuid::from_u128(42),
+            address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+                .parse()
+                .expect("valid address"),
+            amount: bitcoin::Amount::from_sat(2000),
+            inputs: vec![],
+            fees: vec![],
+            commitment,
+            network_fee: None,
+            credit_stored: vec![],
+            credit_held: held.clone(),
+            exchange_proofs: vec![],
+        };
+        assert_eq!(cbor_roundtrip(&request).credit_held, held);
+
+        let burn = BurnHeldCreditRequest {
+            proofs: proofs.clone(),
+            bill_payment: bitcoin::hashes::Hash::hash(&[9u8]),
+        };
+        let back = cbor_roundtrip(&burn);
+        assert_eq!(back.proofs, proofs);
+        assert_eq!(back.bill_payment, burn.bill_payment);
     }
 
     #[test]
@@ -1179,6 +1285,7 @@ mod tests {
                 inputs: inputs.clone(),
                 address: address(),
                 admin_fees: 10,
+                credit_fee: 0,
                 network_fees: bitcoin::Amount::from_sat(250),
                 expiry: 99,
                 wallet_key,
@@ -1193,6 +1300,21 @@ mod tests {
                 wallet_key: as_cashu(&wallet_key),
             };
             assert_wire_compat(&request, &v1);
+        }
+
+        #[test]
+        fn melt_quote_onchain_request_credit_fee_roundtrip() {
+            let request = MeltQuoteOnchainRequest {
+                quote_id: uuid::Uuid::from_u128(7),
+                inputs: attested(),
+                address: address(),
+                admin_fees: 10,
+                credit_fee: 3,
+                network_fees: bitcoin::Amount::from_sat(250),
+                expiry: 99,
+                wallet_key: key(),
+            };
+            assert_eq!(cbor_roundtrip(&request).credit_fee, 3);
         }
 
         #[test]
