@@ -523,8 +523,6 @@ pub struct MeltOnchainRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credit_stored: Vec<cashu::BlindSignature>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exchange: Vec<cashu::BlindSignature>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exchange_proofs: Vec<cashu::Proof>,
 }
 
@@ -853,7 +851,6 @@ mod tests {
             commitment,
             network_fee: None,
             credit_stored: vec![],
-            exchange: vec![],
             exchange_proofs: vec![],
         };
 
@@ -899,12 +896,11 @@ mod tests {
             commitment,
             network_fee: None,
             credit_stored: vec![],
-            exchange: vec![],
             exchange_proofs: proofs.clone(),
         };
         let back = cbor_roundtrip(&request);
         assert_eq!(back.exchange_proofs, proofs);
-        assert!(back.credit_stored.is_empty() && back.exchange.is_empty());
+        assert!(back.credit_stored.is_empty());
     }
 
     #[test]
