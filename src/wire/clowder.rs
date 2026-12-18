@@ -879,6 +879,35 @@ mod tests {
     }
 
     #[test]
+    fn melt_onchain_credit_exchange_fields_roundtrip() {
+        let (_, keyset) = crate::core::test_utils::generate_random_ecash_keyset();
+        let proofs = crate::core::test_utils::generate_random_ecash_proofs(
+            &keyset,
+            &[cashu::Amount::from(4u64), cashu::Amount::from(8u64)],
+        );
+        let keypair = secp::Keypair::new_global(&mut rand::thread_rng());
+        let commitment =
+            secp::global::SECP256K1.sign_schnorr(&secp::Message::from_digest([7u8; 32]), &keypair);
+        let request = MeltOnchainRequest {
+            quote: uuid::Uuid::from_u128(42),
+            address: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+                .parse()
+                .expect("valid address"),
+            amount: bitcoin::Amount::from_sat(2000),
+            inputs: vec![],
+            fees: vec![],
+            commitment,
+            network_fee: None,
+            credit_stored: vec![],
+            exchange: vec![],
+            exchange_proofs: proofs.clone(),
+        };
+        let back = cbor_roundtrip(&request);
+        assert_eq!(back.exchange_proofs, proofs);
+        assert!(back.credit_stored.is_empty() && back.exchange.is_empty());
+    }
+
+    #[test]
     fn mint_foreign_offline_ecash_request_legacy_cbor_compat() {
         #[derive(Serialize, Deserialize)]
         struct LegacyMintForeignOfflineEcashRequest {
@@ -1209,6 +1238,21 @@ mod tests {
                 wallet_key: as_cashu(&wallet_key),
             };
             assert_wire_compat(&request, &v1);
+        }
+
+        #[test]
+        fn melt_quote_onchain_request_credit_fee_roundtrip() {
+            let request = MeltQuoteOnchainRequest {
+                quote_id: uuid::Uuid::from_u128(7),
+                inputs: attested(),
+                address: address(),
+                admin_fees: 10,
+                credit_fee: 3,
+                network_fees: bitcoin::Amount::from_sat(250),
+                expiry: 99,
+                wallet_key: key(),
+            };
+            assert_eq!(cbor_roundtrip(&request).credit_fee, 3);
         }
 
         #[test]
