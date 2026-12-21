@@ -9,13 +9,16 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 // ----- local imports
-use crate::wire::{
-    borsh::{
-        deserialize_btc_amount, deserialize_from_str, deserialize_vec_of_jsons,
-        deserialize_vecof_blindedmessage, serialize_as_str, serialize_btc_amount,
-        serialize_vec_of_jsons, serialize_vecof_blindedmessage,
+use crate::{
+    core::signature::serialize_borsh_msg_b64,
+    wire::{
+        borsh::{
+            deserialize_btc_amount, deserialize_from_str, deserialize_vec_of_jsons,
+            deserialize_vecof_blindedmessage, serialize_as_str, serialize_btc_amount,
+            serialize_vec_of_jsons, serialize_vecof_blindedmessage,
+        },
+        common::{ProtestOutcome, ProtestOutcomeError, ProtestStatus, secp_compat},
     },
-    common::{ProtestOutcome, ProtestOutcomeError, ProtestStatus, secp_compat},
 };
 // ----- end imports
 
@@ -156,6 +159,14 @@ impl EbillMintRequest {
     }
 }
 
+#[derive(BorshSerialize)]
+struct OnchainMintReclaimBody<'a> {
+    #[borsh(serialize_with = "serialize_as_str")]
+    quote: uuid::Uuid,
+    #[borsh(serialize_with = "serialize_vecof_blindedmessage")]
+    outputs: &'a [cashu::BlindedMessage],
+}
+
 /// Onchain Mint reclaim request
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct OnchainMintReclaimRequest {
@@ -179,14 +190,12 @@ impl OnchainMintReclaimRequest {
         }
     }
     fn msg_to_sign(qid: uuid::Uuid, outputs: &[cashu::BlindedMessage]) -> secp::Message {
-        let mut raw = qid.to_string().into_bytes();
-        for output in outputs {
-            raw.extend_from_slice(&output.amount.to_u64().to_be_bytes());
-            raw.extend_from_slice(&output.keyset_id.to_bytes());
-            raw.extend_from_slice(&output.blinded_secret.to_bytes());
-        }
-        let hash: Sha256Hash = Sha256Hash::hash(&raw);
-        secp::Message::from_digest(*hash.as_ref())
+        let body = OnchainMintReclaimBody {
+            quote: qid,
+            outputs,
+        };
+        let (_, msg) = serialize_borsh_msg_b64(&body).expect("serialize");
+        msg
     }
 
     pub fn verify_signature(&self, pk: &secp::PublicKey) -> bool {
