@@ -333,6 +333,8 @@ pub struct RequestToPayEbillResponse {}
 pub struct RegisterEbillRequest {
     pub bill_id: crate::core::BillId,
     pub amount: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<cashu::CurrencyUnit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
