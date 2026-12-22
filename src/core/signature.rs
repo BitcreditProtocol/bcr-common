@@ -382,21 +382,28 @@ pub fn proofs_to_map(
     map
 }
 
-pub trait ToFingerPrint {
+pub trait ProofView {
     type Error;
     fn to_fp(&self) -> std::result::Result<secp::PublicKey, Self::Error>;
+    fn amount(&self) -> u64;
 }
-impl ToFingerPrint for cashu::Proof {
+impl ProofView for cashu::Proof {
     type Error = cashu::nut00::Error;
     fn to_fp(&self) -> std::result::Result<secp::PublicKey, Self::Error> {
         let y = self.y()?;
         Ok(*y)
     }
+    fn amount(&self) -> u64 {
+        self.amount.to_u64()
+    }
 }
-impl ToFingerPrint for ProofFingerprint {
+impl ProofView for ProofFingerprint {
     type Error = Infallible;
     fn to_fp(&self) -> std::result::Result<secp::PublicKey, Self::Error> {
         Ok(self.y)
+    }
+    fn amount(&self) -> u64 {
+        self.amount.to_u64()
     }
 }
 

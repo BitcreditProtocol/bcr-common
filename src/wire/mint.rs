@@ -9,13 +9,16 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 // ----- local imports
-use crate::wire::{
-    borsh::{
-        deserialize_btc_amount, deserialize_from_str, deserialize_vec_of_jsons,
-        deserialize_vecof_blindedmessage, serialize_as_str, serialize_btc_amount,
-        serialize_vec_of_jsons, serialize_vecof_blindedmessage,
+use crate::{
+    core::signature::serialize_borsh_msg_b64,
+    wire::{
+        borsh::{
+            deserialize_btc_amount, deserialize_from_str, deserialize_vec_of_jsons,
+            deserialize_vecof_blindedmessage, serialize_as_str, serialize_btc_amount,
+            serialize_vec_of_jsons, serialize_vecof_blindedmessage,
+        },
+        common::{ProtestOutcome, ProtestOutcomeError, ProtestStatus, secp_compat},
     },
-    common::{ProtestOutcome, ProtestOutcomeError, ProtestStatus, secp_compat},
 };
 // ----- end imports
 
@@ -27,6 +30,9 @@ pub struct OnchainMintQuoteRequest {
     #[schema(value_type = String)]
     #[serde(with = "secp_compat")]
     pub wallet_key: secp::PublicKey,
+    #[schema(value_type = Option<u64>)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<Amount>,
 }
 
 /// Onchain Mint quote response body
@@ -41,7 +47,7 @@ pub struct OnchainMintQuoteResponseBody {
     pub quote: uuid::Uuid,
     /// Bitcoin address to send payment
     pub address: String,
-    /// Amount to pay including fees
+    /// Minimum amount to pay
     #[borsh(
         serialize_with = "serialize_btc_amount",
         deserialize_with = "deserialize_btc_amount"
@@ -76,7 +82,7 @@ pub struct OnchainMintQuoteResponseBodyV1 {
     pub quote: uuid::Uuid,
     /// Bitcoin address to send payment
     pub address: String,
-    /// Amount to pay including fees
+    /// Minimum amount to pay
     #[borsh(
         serialize_with = "serialize_btc_amount",
         deserialize_with = "deserialize_btc_amount"
@@ -151,6 +157,95 @@ impl EbillMintRequest {
             .verify_schnorr(&self.signature, &msg, &pk.x_only_public_key().0)
             .is_ok()
     }
+}
+
+#[derive(BorshSerialize)]
+struct OnchainMintReclaimBody<'a> {
+    #[borsh(serialize_with = "serialize_as_str")]
+    quote: uuid::Uuid,
+    #[borsh(serialize_with = "serialize_vecof_blindedmessage")]
+    outputs: &'a [cashu::BlindedMessage],
+}
+
+/// Onchain Mint reclaim request
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintReclaimRequest {
+    /// Quote ID
+    #[schema(value_type = String)]
+    pub quote: uuid::Uuid,
+    /// Blinded messages to be signed
+    pub outputs: Vec<cashu::BlindedMessage>,
+    /// Signature
+    #[schema(value_type = String)]
+    pub signature: secp::schnorr::Signature,
+}
+impl OnchainMintReclaimRequest {
+    pub fn new(quote: uuid::Uuid, outputs: Vec<cashu::BlindedMessage>, kp: &secp::Keypair) -> Self {
+        let msg = Self::msg_to_sign(quote, &outputs);
+        let signature = secp::global::SECP256K1.sign_schnorr(&msg, kp);
+        Self {
+            quote,
+            outputs,
+            signature,
+        }
+    }
+    fn msg_to_sign(qid: uuid::Uuid, outputs: &[cashu::BlindedMessage]) -> secp::Message {
+        let body = OnchainMintReclaimBody {
+            quote: qid,
+            outputs,
+        };
+        let (_, msg) = serialize_borsh_msg_b64(&body).expect("serialize");
+        msg
+    }
+
+    pub fn verify_signature(&self, pk: &secp::PublicKey) -> bool {
+        let msg = Self::msg_to_sign(self.quote, &self.outputs);
+        secp::global::SECP256K1
+            .verify_schnorr(&self.signature, &msg, &pk.x_only_public_key().0)
+            .is_ok()
+    }
+}
+
+/// Onchain Mint deposit
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintDeposit {
+    #[schema(value_type = String)]
+    pub txid: bitcoin::Txid,
+    #[schema(value_type = u64)]
+    pub amount: Amount,
+    pub confirmations: u32,
+    pub counted: bool,
+}
+
+/// Onchain Mint quote state
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum OnchainMintQuoteState {
+    Open,
+    Minted,
+    Expired,
+}
+
+/// Onchain Mint quote status
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintQuoteStatusResponse {
+    pub state: OnchainMintQuoteState,
+    #[schema(value_type = u64)]
+    pub payment_amount: Amount,
+    pub expiry: u64,
+    pub deposits: Vec<OnchainMintDeposit>,
+    #[schema(value_type = u64)]
+    pub uncredited: Amount,
+}
+
+/// Onchain Mint config
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OnchainMintConfigResponse {
+    #[schema(value_type = u64)]
+    pub min_mint_threshold: Amount,
+    pub mint_quote_expiry_seconds: u64,
+    pub min_confirmations: u32,
+    #[schema(value_type = u64)]
+    pub reclaim_fee: Amount,
 }
 
 /// Onchain Mint quote response with commitment signature
@@ -261,6 +356,21 @@ mod tests {
     }
 
     #[test]
+    fn onchain_mint_reclaim_signature_binds_the_quote_and_the_outputs() {
+        let kp = crate::core::generate_random_keypair();
+        let (kinfo, _) = core_tests::generate_random_ecash_keyset();
+        let blind = cashu::PublicKey::from(core::generate_random_keypair().public_key());
+        let output = cashu::BlindedMessage::new(cashu::Amount::from(8u64), kinfo.id.into(), blind);
+        let mut request = OnchainMintReclaimRequest::new(uuid::Uuid::new_v4(), vec![output], &kp);
+        assert!(request.verify_signature(&kp.public_key()));
+        request.outputs[0].amount = cashu::Amount::from(16u64);
+        assert!(!request.verify_signature(&kp.public_key()));
+        request.outputs[0].amount = cashu::Amount::from(8u64);
+        request.quote = uuid::Uuid::new_v4();
+        assert!(!request.verify_signature(&kp.public_key()));
+    }
+
+    #[test]
     fn onchain_mintresponse_json_wire_compat() {
         let (kinfo, _) = core_tests::generate_random_ecash_keyset();
         let pk = cashu::PublicKey::from(core::generate_random_keypair().public_key());
@@ -344,6 +454,7 @@ mod tests {
             let request = OnchainMintQuoteRequest {
                 blinded_messages: vec![],
                 wallet_key,
+                amount: None,
             };
             let v1 = OnchainMintQuoteRequestV1 {
                 blinded_messages: vec![],

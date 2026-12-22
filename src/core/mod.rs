@@ -8,6 +8,7 @@ mod billid;
 pub mod htlc;
 pub mod keys;
 pub mod maturity;
+pub mod mint;
 mod nodeid;
 pub mod signature;
 #[cfg(any(feature = "wallet", feature = "mint"))]
