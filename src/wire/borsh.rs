@@ -501,6 +501,32 @@ pub fn deserialize_btc_amount(reader: &mut impl Read) -> Result<bitcoin::Amount>
     Ok(bitcoin::Amount::from_sat(sats))
 }
 
+pub fn serialize_trailing_btc_amount(
+    amount: &bitcoin::Amount,
+    writer: &mut impl Write,
+) -> Result<()> {
+    if *amount == bitcoin::Amount::ZERO {
+        return Ok(());
+    }
+    serialize_btc_amount(amount, writer)
+}
+
+pub fn deserialize_trailing_btc_amount(reader: &mut impl Read) -> Result<bitcoin::Amount> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(bitcoin::Amount::ZERO);
+    }
+    let amount = deserialize_btc_amount(&mut bytes.as_slice())?;
+    if bytes.len() != 8 || amount == bitcoin::Amount::ZERO {
+        return Err(BorshError::new(
+            ErrorKind::InvalidData,
+            "invalid trailing amount",
+        ));
+    }
+    Ok(amount)
+}
+
 pub fn serialize_cashu_amount(amount: &cashu::Amount, writer: &mut impl Write) -> Result<()> {
     serialize_as_u64(amount, writer)
 }
