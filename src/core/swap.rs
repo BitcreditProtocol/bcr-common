@@ -67,6 +67,14 @@ pub mod wallet {
     ) -> Result<PaymentPlan<'a>> {
         // proofs must be sorted by amount in ascending order
         assert!(proofs.is_sorted_by_key(|p| p.amount));
+        plan_in_order(proofs.iter().collect(), target, kinfos)
+    }
+
+    fn plan_in_order<'a>(
+        proofs: Vec<&'a Proof>,
+        target: Amount,
+        kinfos: &HashMap<Id, ecash::KeySetInfo>,
+    ) -> Result<PaymentPlan<'a>> {
         if target == Amount::ZERO {
             return Ok(PaymentPlan::Ready { inputs: vec![] });
         }
@@ -196,95 +204,39 @@ pub mod wallet {
         Ok(plan)
     }
 
-    /// we prioritize expired credits first to reduce the circulating supply of such keysets
-    /// second we select among debit keysets
-    /// last we fill the missing amount with credits proofs
-    /// if the target amount cannot be reached, the function returns the closest amount possible
-    /// either slightly below or above the target, depending on the available proofs
-    /// No swap plan is returned
+    /// Debit pays a melt before credit does:
+    /// * expired credits first, to reduce the circulating supply of such keysets
+    /// * then the debit keysets
+    /// * credit only for what all of the above cannot cover
+    ///
+    /// Within each group smaller proofs go first, as in `prepare_payment`.
+    /// `proofs` have to be sorted by amount ascending
     pub fn prepare_melt<'a>(
         proofs: &'a [Proof],
         kinfos: &HashMap<Id, ecash::KeySetInfo>,
         target: Amount,
         now: time::OffsetDateTime,
-    ) -> Result<Vec<&'a cashu::Proof>> {
-        if target == Amount::ZERO {
-            return Ok(vec![]);
-        }
-        if proofs.is_empty() {
-            return Err(Error::InsufficientBalance(Amount::ZERO, target));
-        }
+    ) -> Result<PaymentPlan<'a>> {
         assert!(proofs.is_sorted_by_key(|p| p.amount));
-        let mut pure_debits: Vec<&Proof> = Vec::with_capacity(proofs.len());
-        let mut expire_credits: Vec<&Proof> = Vec::with_capacity(proofs.len());
-        let mut credits: Vec<&Proof> = Vec::with_capacity(proofs.len());
         let now = now.unix_timestamp() as u64;
+        let mut ordered: Vec<(u8, &Proof)> = Vec::with_capacity(proofs.len());
         for p in proofs {
             let kinfo = kinfos
                 .get(&p.keyset_id)
                 .ok_or(Error::UnknownKeyset(p.keyset_id))?;
-            match kinfo.final_expiry {
-                None => pure_debits.push(p),
-                Some(_) if is_matured(kinfo.final_expiry, now) => expire_credits.push(p),
-                Some(_) => credits.push(p),
-            }
+            let group = match kinfo.final_expiry {
+                Some(_) if is_matured(kinfo.final_expiry, now) => 0,
+                None => 1,
+                Some(_) => 2,
+            };
+            ordered.push((group, p));
         }
-        let mut selection: Vec<&Proof> = Vec::with_capacity(proofs.len());
-        let mut closest: Option<&Proof> = None;
-        let selection_amount = select_coin_inner(
-            expire_credits.as_slice(),
-            &mut selection,
+        ordered.sort_by_key(|(group, _)| *group);
+        plan_in_order(
+            ordered.into_iter().map(|(_, p)| p).collect(),
             target,
-            &mut closest,
-        );
-        if selection_amount == target {
-            return Ok(selection);
-        }
-        let selection_amount =
-            select_coin_inner(pure_debits.as_slice(), &mut selection, target, &mut closest);
-        if selection_amount == target {
-            return Ok(selection);
-        }
-        let selection_amount =
-            select_coin_inner(credits.as_slice(), &mut selection, target, &mut closest);
-        if selection_amount == target {
-            return Ok(selection);
-        }
-        // which one is closer?
-        let Some(closest) = closest else {
-            return Ok(selection);
-        };
-        // we prefer overshooting to target
-        if (target - selection_amount) >= (selection_amount + closest.amount - target) {
-            selection.push(closest);
-        }
-        Ok(selection)
-    }
-
-    fn select_coin_inner<'a>(
-        candidates: &[&'a Proof],
-        selection: &mut Vec<&'a Proof>,
-        target: Amount,
-        closest: &mut Option<&'a Proof>,
-    ) -> Amount {
-        let mut selection_amount = selection.iter().fold(Amount::ZERO, |acc, p| acc + p.amount);
-        for p in candidates.iter().rev() {
-            let new_amount = selection_amount + p.amount;
-            if new_amount == target {
-                selection.push(p);
-                return new_amount;
-            } else if new_amount < target {
-                selection_amount = new_amount;
-                selection.push(p);
-            } else if let Some(closest_p) = closest {
-                if new_amount < selection_amount + closest_p.amount {
-                    closest.replace(p);
-                }
-            } else {
-                closest.replace(p);
-            }
-        }
-        selection_amount
+            kinfos,
+        )
     }
 }
 
@@ -1075,114 +1027,76 @@ mod test {
         assert_eq!(fee, Amount::ZERO);
     }
 
-    // VERIFY SWAP
-    #[test]
-    fn prepare_melt_all_expired() {
-        let (mut kinfo_expired, keyset_expired) = core_tests::generate_random_ecash_keyset();
-        let (kinfo_debit, keyset_debit) = core_tests::generate_random_ecash_keyset();
-        let (mut kinfo_credit, keyset_credit) = core_tests::generate_random_ecash_keyset();
+    // PREPARE MELT
+    fn melt_inputs(
+        expired: &[u64],
+        debit: &[u64],
+        credit: &[u64],
+        target: u64,
+    ) -> super::wallet::Result<(bool, Vec<(&'static str, u64)>)> {
         let now = time::OffsetDateTime::now_utc();
-        kinfo_expired.final_expiry = Some((now - time::Duration::days(1)).unix_timestamp() as u64);
-        kinfo_credit.final_expiry =
-            Some((now + time::Duration::seconds(3600)).unix_timestamp() as u64);
-        let amounts = vec![Amount::from(1), Amount::from(2), Amount::from(4)];
-        let proofs_expired = core_tests::generate_random_ecash_proofs(&keyset_expired, &amounts);
-        let proofs_debit = core_tests::generate_random_ecash_proofs(&keyset_debit, &amounts);
-        let proofs_credit = core_tests::generate_random_ecash_proofs(&keyset_credit, &amounts);
-        let kinfos = HashMap::from([
-            (
-                keyset_expired.id.into(),
-                ecash::KeySetInfo::from(kinfo_expired),
-            ),
-            (keyset_debit.id.into(), ecash::KeySetInfo::from(kinfo_debit)),
-            (
-                keyset_credit.id.into(),
-                ecash::KeySetInfo::from(kinfo_credit),
-            ),
-        ]);
-        let mut proofs =
-            Vec::with_capacity(proofs_expired.len() + proofs_debit.len() + proofs_credit.len());
-        proofs.extend(proofs_expired);
-        proofs.extend(proofs_debit);
-        proofs.extend(proofs_credit);
+        let hour = time::Duration::hours(1);
+        let mut kinfos = HashMap::new();
+        let mut names = HashMap::new();
+        let mut proofs = vec![];
+        for (name, amounts, final_expiry) in [
+            ("expired", expired, Some(now - time::Duration::days(1))),
+            ("debit", debit, None),
+            ("credit", credit, Some(now + hour)),
+        ] {
+            let (mut kinfo, keyset) = core_tests::generate_random_ecash_keyset();
+            kinfo.final_expiry = final_expiry.map(|t| t.unix_timestamp() as u64);
+            let kid = cashu::Id::from(keyset.id);
+            kinfos.insert(kid, ecash::KeySetInfo::from(kinfo));
+            names.insert(kid, name);
+            let amounts: Vec<Amount> = amounts.iter().copied().map(Amount::from).collect();
+            proofs.extend(core_tests::generate_random_ecash_proofs(&keyset, &amounts));
+        }
         proofs.sort_by_key(|p| p.amount);
-        let result = prepare_melt(&proofs, &kinfos, Amount::from(5), now).unwrap();
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].keyset_id, cashu::Id::from(keyset_expired.id));
-        assert_eq!(result[1].keyset_id, cashu::Id::from(keyset_expired.id));
+        let (ready, inputs) = match prepare_melt(&proofs, &kinfos, Amount::from(target), now)? {
+            PaymentPlan::Ready { inputs } => (true, inputs),
+            PaymentPlan::NeedSwap { inputs, .. } => (false, inputs),
+        };
+        let inputs = inputs
+            .into_iter()
+            .map(|p| (names[&p.keyset_id], p.amount.to_u64()))
+            .collect();
+        Ok((ready, inputs))
     }
 
     #[test]
-    fn prepare_melt_expired_debit() {
-        let (mut kinfo_expired, keyset_expired) = core_tests::generate_random_ecash_keyset();
-        let (kinfo_debit, keyset_debit) = core_tests::generate_random_ecash_keyset();
-        let (mut kinfo_credit, keyset_credit) = core_tests::generate_random_ecash_keyset();
-        let now = time::OffsetDateTime::now_utc();
-        kinfo_expired.final_expiry = Some((now - time::Duration::days(1)).unix_timestamp() as u64);
-        kinfo_credit.final_expiry =
-            Some((now + time::Duration::seconds(3600)).unix_timestamp() as u64);
-        let amounts = vec![Amount::from(2), Amount::from(4), Amount::from(8)];
-        let proofs_expired = core_tests::generate_random_ecash_proofs(&keyset_expired, &amounts);
-        let proofs_credit = core_tests::generate_random_ecash_proofs(&keyset_credit, &amounts);
-        let amounts = [Amount::from(1), Amount::from(2), Amount::from(4)];
-        let proofs_debit = core_tests::generate_random_ecash_proofs(&keyset_debit, &amounts);
-        let kinfos = HashMap::from([
-            (
-                keyset_expired.id.into(),
-                ecash::KeySetInfo::from(kinfo_expired),
-            ),
-            (keyset_debit.id.into(), ecash::KeySetInfo::from(kinfo_debit)),
-            (
-                keyset_credit.id.into(),
-                ecash::KeySetInfo::from(kinfo_credit),
-            ),
-        ]);
-        let mut proofs =
-            Vec::with_capacity(proofs_expired.len() + proofs_debit.len() + proofs_credit.len());
-        proofs.extend(proofs_expired);
-        proofs.extend(proofs_debit);
-        proofs.extend(proofs_credit);
-        proofs.sort_by_key(|p| p.amount);
-        let result = prepare_melt(&proofs, &kinfos, Amount::from(5), now).unwrap();
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].keyset_id, cashu::Id::from(keyset_expired.id));
-        assert_eq!(result[1].keyset_id, cashu::Id::from(keyset_debit.id));
+    fn prepare_melt_spends_expired_credit_then_debit_then_credit() {
+        assert_eq!(
+            melt_inputs(&[1, 2, 4], &[1, 2, 4], &[1, 2, 4], 7).unwrap(),
+            (true, vec![("expired", 1), ("expired", 2), ("expired", 4)])
+        );
+        assert_eq!(
+            melt_inputs(&[4], &[1, 2], &[1, 2, 4], 7).unwrap(),
+            (true, vec![("expired", 4), ("debit", 1), ("debit", 2)])
+        );
+        assert_eq!(
+            melt_inputs(&[4], &[2], &[1, 8], 7).unwrap(),
+            (true, vec![("expired", 4), ("debit", 2), ("credit", 1)])
+        );
+    }
+
+    #[test]
+    fn prepare_melt_swaps_a_large_debit_rather_than_spending_credit() {
+        assert_eq!(
+            melt_inputs(&[], &[512], &[256, 32, 8, 4], 300).unwrap(),
+            (false, vec![("debit", 512)])
+        );
     }
 
     #[test]
     fn prepare_melt_not_enough_balance() {
-        let (mut kinfo_expired, keyset_expired) = core_tests::generate_random_ecash_keyset();
-        let (kinfo_debit, keyset_debit) = core_tests::generate_random_ecash_keyset();
-        let (mut kinfo_credit, keyset_credit) = core_tests::generate_random_ecash_keyset();
-        let now = time::OffsetDateTime::now_utc();
-        kinfo_expired.final_expiry = Some((now - time::Duration::days(1)).unix_timestamp() as u64);
-        kinfo_credit.final_expiry =
-            Some((now + time::Duration::seconds(3600)).unix_timestamp() as u64);
-        let amounts = vec![Amount::from(1), Amount::from(2), Amount::from(4)];
-        let proofs_expired = core_tests::generate_random_ecash_proofs(&keyset_expired, &amounts);
-        let proofs_credit = core_tests::generate_random_ecash_proofs(&keyset_credit, &amounts);
-        let proofs_debit = core_tests::generate_random_ecash_proofs(&keyset_debit, &amounts);
-        let kinfos = HashMap::from([
-            (
-                keyset_expired.id.into(),
-                ecash::KeySetInfo::from(kinfo_expired),
-            ),
-            (keyset_debit.id.into(), ecash::KeySetInfo::from(kinfo_debit)),
-            (
-                keyset_credit.id.into(),
-                ecash::KeySetInfo::from(kinfo_credit),
-            ),
-        ]);
-        let mut proofs =
-            Vec::with_capacity(proofs_expired.len() + proofs_debit.len() + proofs_credit.len());
-        proofs.extend(proofs_expired);
-        proofs.extend(proofs_debit);
-        proofs.extend(proofs_credit);
-        proofs.sort_by_key(|p| p.amount);
-        let result = prepare_melt(&proofs, &kinfos, Amount::from(30), now).unwrap();
-        assert_eq!(result.len(), 9);
+        assert!(matches!(
+            melt_inputs(&[1, 2, 4], &[1, 2, 4], &[1, 2, 4], 30),
+            Err(super::wallet::Error::InsufficientBalance(..))
+        ));
     }
 
+    // VERIFY SWAP
     #[test]
     fn verify_swap_no_fee() {
         let (mut kinfo, keyset) = core_tests::generate_random_ecash_keyset();
@@ -1283,21 +1197,5 @@ mod test {
             let plan = prepare_swap(&inputs, &kinfos).unwrap();
             assert_eq!(plan, expected, "plan changed on iteration {i}");
         }
-    }
-
-    #[test]
-    fn prepare_melt_close_to_target() {
-        let (kinfo, keyset) = core_tests::generate_random_ecash_keyset();
-        let amounts = vec![Amount::from(2), Amount::from(2), Amount::from(4)];
-        let proofs = core_tests::generate_random_ecash_proofs(&keyset, &amounts);
-        let kinfos = HashMap::from([(keyset.id.into(), ecash::KeySetInfo::from(kinfo))]);
-        let result = prepare_melt(
-            &proofs,
-            &kinfos,
-            Amount::from(7),
-            time::OffsetDateTime::now_utc(),
-        )
-        .unwrap();
-        assert_eq!(result.len(), 3);
     }
 }

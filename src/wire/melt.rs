@@ -10,8 +10,9 @@ use crate::{
     wire::{
         attestation::AttestedFingerprints,
         borsh::{
-            deserialize_btc_amount, deserialize_from_str, deserialize_unchecked_address,
-            serialize_as_str, serialize_btc_amount, serialize_unchecked_address,
+            deserialize_btc_amount, deserialize_from_str, deserialize_trailing_btc_amount,
+            deserialize_unchecked_address, serialize_as_str, serialize_btc_amount,
+            serialize_trailing_btc_amount, serialize_unchecked_address,
         },
         common::{ProtestOutcome, ProtestOutcomeError, ProtestStatus},
     },
@@ -86,6 +87,11 @@ pub struct MeltQuoteOnchainResponseBody {
         deserialize_with = "deserialize_from_str"
     )]
     pub wallet_key: secp256k1::PublicKey,
+    #[borsh(
+        serialize_with = "serialize_trailing_btc_amount",
+        deserialize_with = "deserialize_trailing_btc_amount"
+    )]
+    pub credit_fee: Amount,
 }
 
 ///--------------------------- Melt Quote Onchain Response
@@ -187,6 +193,8 @@ pub struct MeltOnchainEstimateResponse {
 pub struct MeltOnchainConfigResponse {
     /// the melt fee rate in parts per thousand
     pub melt_fee_ppk: u64,
+    #[serde(default)]
+    pub credit_exchange_fee_ppk: u64,
 }
 
 #[cfg(test)]
@@ -402,13 +410,14 @@ mod tests {
 
     #[test]
     fn melt_quote_onchain_response_body_borsh_encoding_is_frozen() {
-        let body = MeltQuoteOnchainResponseBody {
+        let mut body = MeltQuoteOnchainResponseBody {
             quote: uuid::Uuid::from_u128(42),
             inputs: fixed_attested_fingerprints(),
             address: sample_address(),
             amount: Amount::from_sat(2000),
             network_fee: Amount::from_sat(250),
             melt_fee: Amount::from_sat(20),
+            credit_fee: Amount::ZERO,
             expiry: 1_700_000_000,
             wallet_key: fixed_wallet_key(),
         };
@@ -417,6 +426,20 @@ mod tests {
             hex(&bytes),
             MELT_QUOTE_ONCHAIN_RESPONSE_BODY_BORSH,
             "{WIRE_CHANGED}"
+        );
+        let back: MeltQuoteOnchainResponseBody =
+            borsh::from_slice(&bytes).expect("borsh deserialize");
+        assert_eq!(back.credit_fee, Amount::ZERO);
+
+        body.credit_fee = Amount::from_sat(5);
+        let bytes = borsh::to_vec(&body).expect("borsh serialize");
+        assert_eq!(
+            hex(&bytes),
+            format!("{MELT_QUOTE_ONCHAIN_RESPONSE_BODY_BORSH}0500000000000000"),
+            "{WIRE_CHANGED}"
+        );
+        assert!(
+            borsh::from_slice::<MeltQuoteOnchainResponseBody>(&bytes[..bytes.len() - 1]).is_err()
         );
     }
 
@@ -452,6 +475,7 @@ mod tests {
             amount: Amount::from_sat(2000),
             network_fee: Amount::from_sat(250),
             melt_fee: Amount::from_sat(20),
+            credit_fee: Amount::from_sat(5),
             expiry: 1_700_000_000,
             wallet_key: sample_wallet_key(),
         };
@@ -464,6 +488,7 @@ mod tests {
         assert_eq!(back.amount, body.amount);
         assert_eq!(back.network_fee, body.network_fee);
         assert_eq!(back.melt_fee, body.melt_fee);
+        assert_eq!(back.credit_fee, body.credit_fee);
         assert_eq!(back.expiry, body.expiry);
         assert_eq!(back.wallet_key, body.wallet_key);
     }
@@ -507,9 +532,17 @@ mod tests {
 
     #[test]
     fn melt_onchain_config_json_roundtrip() {
-        let response = MeltOnchainConfigResponse { melt_fee_ppk: 10 };
+        let response = MeltOnchainConfigResponse {
+            melt_fee_ppk: 10,
+            credit_exchange_fee_ppk: 25,
+        };
         let json = serde_json::to_string(&response).expect("serialize");
         let back: MeltOnchainConfigResponse = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.melt_fee_ppk, response.melt_fee_ppk);
+        assert_eq!(back.credit_exchange_fee_ppk, 25);
+
+        let legacy: MeltOnchainConfigResponse =
+            serde_json::from_str(r#"{"melt_fee_ppk":10}"#).expect("deserialize");
+        assert_eq!(legacy.credit_exchange_fee_ppk, 0);
     }
 }
