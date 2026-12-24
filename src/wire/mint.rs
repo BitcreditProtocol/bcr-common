@@ -211,6 +211,8 @@ impl OnchainMintReclaimRequest {
 pub struct OnchainMintDeposit {
     #[schema(value_type = String)]
     pub txid: bitcoin::Txid,
+    #[serde(default)]
+    pub vout: u32,
     #[schema(value_type = u64)]
     pub amount: Amount,
     pub confirmations: u32,

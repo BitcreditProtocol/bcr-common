@@ -9,7 +9,10 @@ use crate::{
     client::admin::jsonrpc,
     core::BillId,
     ecash,
-    wire::{exchange as wire_exchange, keys as wire_keys, treasury as wire_treasury},
+    wire::{
+        clowder as wire_clowder, exchange as wire_exchange, keys as wire_keys,
+        treasury as wire_treasury,
+    },
 };
 
 // ----- end imports
@@ -22,8 +25,11 @@ pub mod admin_ep {
     pub const TRY_HTLC_SWAP: &str = "/admin/try_htlc_swap";
     pub const FEES_STORE_PROOFS: &str = "/admin/fees/store_proofs";
     pub const FEES_TOKEN: &str = "/admin/fees/token";
+    pub const ADD_RESERVE: &str = "/admin/onchain/reserve";
+    pub const GET_RESERVE: &str = "/admin/onchain/reserve/{reserve_id}";
     pub const DENIED_MELTOPS: &str = "/admin/onchain/melt/denied";
     pub const DENIED_MELTOP: &str = "/admin/onchain/melt/denied/{qid}";
+    pub const TREASURY_BALANCE: &str = "/admin/treasury/balance";
     pub const FOREIGN_BALANCE: &str = "/admin/foreign/balance";
 }
 
@@ -285,6 +291,26 @@ impl Client {
         Ok(response)
     }
 
+    pub async fn add_reserve(
+        &self,
+        request: &wire_clowder::AddReserveRequest,
+    ) -> Result<wire_clowder::AddReserveResponse> {
+        let url = self
+            .base
+            .join(admin_ep::ADD_RESERVE)
+            .expect("add reserve relative path");
+        let response: wire_clowder::AddReserveResponse = self.cl.post(url, request).await?;
+        Ok(response)
+    }
+
+    pub async fn get_reserve(&self, reserve_id: Uuid) -> Result<wire_clowder::AddReserveResponse> {
+        assert!(admin_ep::GET_RESERVE.contains("{reserve_id}"));
+        let ep = admin_ep::GET_RESERVE.replace("{reserve_id}", &reserve_id.to_string());
+        let url = self.base.join(&ep).expect("get reserve relative path");
+        let response: wire_clowder::AddReserveResponse = self.cl.get(url, &[]).await?;
+        Ok(response)
+    }
+
     pub async fn list_denied(&self) -> Result<Vec<wire_treasury::DeniedMeltOp>> {
         let url = self
             .base
@@ -303,6 +329,15 @@ impl Client {
             .expect("denied melt operations relative path");
         self.cl.delete(url, &[]).await?;
         Ok(())
+    }
+
+    pub async fn treasury_balance(&self) -> Result<wire_treasury::TreasuryBalanceResponse> {
+        let url = self
+            .base
+            .join(admin_ep::TREASURY_BALANCE)
+            .expect("treasury balance relative path");
+        let response: wire_treasury::TreasuryBalanceResponse = self.cl.get(url, &[]).await?;
+        Ok(response)
     }
 
     pub async fn foreign_balance(&self) -> Result<wire_treasury::ForeignBalanceResponse> {
