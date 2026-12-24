@@ -84,6 +84,16 @@ pub struct DeniedMeltOperations {
     pub ops: Vec<DeniedMeltOp>,
 }
 
+///--------------------------- treasury eCash balance
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TreasuryBalanceResponse {
+    /// debit available for credit melts
+    pub debit: u64,
+    /// debit set aside for pending melt quotes
+    pub debit_reserved: u64,
+    pub credit: u64,
+}
+
 ///--------------------------- foreign eCash balance
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ForeignBalanceEntry {

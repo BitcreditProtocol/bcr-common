@@ -29,6 +29,7 @@ pub mod admin_ep {
     pub const GET_RESERVE: &str = "/admin/onchain/reserve/{reserve_id}";
     pub const DENIED_MELTOPS: &str = "/admin/onchain/melt/denied";
     pub const DENIED_MELTOP: &str = "/admin/onchain/melt/denied/{qid}";
+    pub const TREASURY_BALANCE: &str = "/admin/treasury/balance";
     pub const FOREIGN_BALANCE: &str = "/admin/foreign/balance";
 }
 
@@ -328,6 +329,15 @@ impl Client {
             .expect("denied melt operations relative path");
         self.cl.delete(url, &[]).await?;
         Ok(())
+    }
+
+    pub async fn treasury_balance(&self) -> Result<wire_treasury::TreasuryBalanceResponse> {
+        let url = self
+            .base
+            .join(admin_ep::TREASURY_BALANCE)
+            .expect("treasury balance relative path");
+        let response: wire_treasury::TreasuryBalanceResponse = self.cl.get(url, &[]).await?;
+        Ok(response)
     }
 
     pub async fn foreign_balance(&self) -> Result<wire_treasury::ForeignBalanceResponse> {
