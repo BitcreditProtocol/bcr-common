@@ -41,6 +41,8 @@ pub enum Error {
     InvalidRate,
     #[error("Converted amount does not fit a u64")]
     Overflow,
+    #[error("Exchange rates share no currency unit")]
+    NoSharedUnit,
 }
 
 #[derive(
@@ -95,6 +97,55 @@ impl ExchangeRate {
             base: unit,
             quote: unit,
         }
+    }
+
+    /// Chains two rates that share a currency into a rate between their other two units.
+    ///
+    /// A/B . B/C = A/C
+    /// A/B . C/A = C/B
+    /// A/C . B/C = A/B
+    /// A/C . C/B = A/B
+    pub fn compose(&self, other: &ExchangeRate) -> Result<ExchangeRate> {
+        if self.rate <= Decimal::ZERO || other.rate <= Decimal::ZERO {
+            return Err(Error::InvalidRate);
+        }
+        // (result base, result quote, self.rate multiplies?, other.rate multiplies?)
+        let (base, quote, numerator, denominator) = if self.quote == other.base {
+            let num = self.rate.checked_mul(other.rate).ok_or(Error::Overflow)?;
+            (self.base, other.quote, num, Decimal::ONE)
+        } else if self.base == other.quote {
+            let num = self.rate.checked_mul(other.rate).ok_or(Error::Overflow)?;
+            (other.base, self.quote, num, Decimal::ONE)
+        } else if self.base == other.base {
+            (self.quote, other.quote, other.rate, self.rate)
+        } else if self.quote == other.quote {
+            (self.base, other.base, self.rate, other.rate)
+        } else {
+            return Err(Error::NoSharedUnit);
+        };
+        let rate = numerator.checked_div(denominator).ok_or(Error::Overflow)?;
+        Ok(ExchangeRate { rate, base, quote })
+    }
+
+    /// The same rate seen from the other side: `base` and `quote` swap and the rate becomes its
+    /// reciprocal, so `btc/usd = 50_000` turns into `usd/btc = 0.00002`.
+    ///
+    /// The result is approximate. Most reciprocals, such as `1 / 1.2`, do not terminate and are
+    /// cut off at `Decimal`'s 28 digits, so converting with the inverted rate can land just off
+    /// a rounding midpoint that the original rate hits exactly: at `usd/eur = 1.2`, 3 euro cents
+    /// are exactly 2.5 US cents and round to 3, while the inverted rate gives 2.4999... and
+    /// rounds to 2. To convert an amount back, use the original rate: [`RatedAmount::convert`]
+    /// already goes either way.
+    pub fn inv(&self) -> Result<ExchangeRate> {
+        if self.rate <= Decimal::ZERO {
+            return Err(Error::InvalidRate);
+        }
+        let rate = Decimal::ONE.checked_div(self.rate).ok_or(Error::Overflow)?;
+        Ok(ExchangeRate {
+            rate,
+            base: self.quote,
+            quote: self.base,
+        })
     }
 }
 
@@ -623,5 +674,130 @@ mod tests {
             amount(1, "btc").to_rate(zero),
             Err(Error::InvalidRate)
         ));
+    }
+
+    fn rate(rate: Decimal, base: &str, quote: &str) -> ExchangeRate {
+        ExchangeRate {
+            rate,
+            base: unit(base),
+            quote: unit(quote),
+        }
+    }
+
+    /// btc/usd then usd/eur: the shared unit is self's quote and other's base.
+    #[test]
+    fn compose_quote_base_multiplies_the_rates() {
+        let composed = btc_usd()
+            .compose(&usd_eur(Decimal::new(10_842, 4)))
+            .expect("composed");
+        assert_eq!(composed.base, unit("btc"));
+        assert_eq!(composed.quote, unit("eur"));
+        assert_eq!(composed.rate, Decimal::from(54_210u64));
+    }
+
+    /// usd/eur then btc/usd: the shared unit is self's base and other's quote, so the two
+    /// chain btc -> usd -> eur just as when passed the other way round.
+    #[test]
+    fn compose_base_quote_chains_other_into_self() {
+        let usd_eur = usd_eur(Decimal::new(125, 2));
+        let composed = usd_eur.compose(&btc_usd()).expect("composed");
+        assert_eq!(composed.base, unit("btc"));
+        assert_eq!(composed.quote, unit("eur"));
+        assert_eq!(composed.rate, Decimal::from(62_500u64));
+
+        let swapped = btc_usd().compose(&usd_eur).expect("composed");
+        assert_eq!(swapped.base, composed.base);
+        assert_eq!(swapped.quote, composed.quote);
+        assert_eq!(swapped.rate, composed.rate);
+    }
+
+    /// btc/usd then btc/sat: both rates are based on btc.
+    #[test]
+    fn compose_base_base_divides_other_by_self() {
+        let composed = btc_usd()
+            .compose(&ExchangeRate::btc_sat())
+            .expect("composed");
+        assert_eq!(composed.base, unit("usd"));
+        assert_eq!(composed.quote, unit("sat"));
+        assert_eq!(composed.rate, Decimal::from(2_000u64));
+    }
+
+    /// btc/usd then eur/usd: both rates are quoted in usd.
+    #[test]
+    fn compose_quote_quote_divides_self_by_other() {
+        let composed = btc_usd()
+            .compose(&rate(Decimal::new(125, 2), "eur", "usd"))
+            .expect("composed");
+        assert_eq!(composed.base, unit("btc"));
+        assert_eq!(composed.quote, unit("eur"));
+        assert_eq!(composed.rate, Decimal::from(40_000u64));
+    }
+
+    /// Converting with a composed rate lands where converting in two steps does.
+    #[test]
+    fn a_composed_rate_converts_like_the_two_steps() {
+        let start = amount(10_000, "usd");
+        let two_steps = start
+            .to_rate(btc_usd())
+            .expect("rated")
+            .convert(RoundingStrategy::MidpointAwayFromZero)
+            .expect("converted")
+            .to_rate(ExchangeRate::btc_sat())
+            .expect("rated")
+            .convert(RoundingStrategy::MidpointAwayFromZero)
+            .expect("converted");
+        let composed = btc_usd()
+            .compose(&ExchangeRate::btc_sat())
+            .expect("composed");
+        let one_step = start
+            .to_rate(composed)
+            .expect("rated")
+            .convert(RoundingStrategy::MidpointAwayFromZero)
+            .expect("converted");
+        assert_eq!(two_steps, amount(200_000, "sat"));
+        assert_eq!(one_step, two_steps);
+    }
+
+    #[test]
+    fn compose_refuses_what_it_cannot_chain() {
+        let sat_eur = rate(Decimal::ONE, "sat", "eur");
+        assert!(matches!(
+            btc_usd().compose(&sat_eur),
+            Err(Error::NoSharedUnit)
+        ));
+
+        let zero = rate(Decimal::ZERO, "usd", "eur");
+        assert!(matches!(zero.compose(&btc_usd()), Err(Error::InvalidRate)));
+    }
+
+    /// Inverting twice gives back the original units and, up to the digits the reciprocal
+    /// loses, the original rate.
+    #[test]
+    fn inv_of_inv_returns_the_original_rate() {
+        let tolerance = Decimal::new(1, 20); // relative error of 1e-20
+        let rates = [
+            btc_usd(),
+            ExchangeRate::btc_sat(),
+            usd_eur(Decimal::new(12, 1)),     // 1.2
+            usd_eur(Decimal::new(10_842, 4)), // 1.0842
+            usd_eur(Decimal::from(3u64)),
+            usd_eur(Decimal::new(1, 4)), // 0.0001
+        ];
+        for original in rates {
+            let inverted = original.inv().expect("inverted");
+            assert_eq!(inverted.base, original.quote);
+            assert_eq!(inverted.quote, original.base);
+
+            let back = inverted.inv().expect("inverted");
+            assert_eq!(back.base, original.base);
+            assert_eq!(back.quote, original.quote);
+            let error = (back.rate - original.rate).abs() / original.rate;
+            assert!(
+                error <= tolerance,
+                "{} came back as {}",
+                original.rate,
+                back.rate
+            );
+        }
     }
 }
